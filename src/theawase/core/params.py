@@ -212,13 +212,14 @@ class FloatSegment:
 
 
 def _default_float_segments() -> tuple[FloatSegment, ...]:
-    # 典型的なへらウキ（パイプトップ・羽根ボディ・カーボン足）
+    # 典型的なへらウキ（パイプトップ・羽根ボディ・カーボン足）。径は市販品の公称値に合わせた
+    # （パイプトップ外径 元 1.6 mm→先 1.0 mm、ボディ径 約 6.0〜6.3 mm、足径 約 1.0 mm）
     return (
-        FloatSegment("foot", 0.060, 0.0006, 0.0006, 1600.0),
-        FloatSegment("body_lower", 0.030, 0.0008, 0.0032, 200.0),
-        FloatSegment("body_mid", 0.030, 0.0032, 0.0032, 200.0),
-        FloatSegment("body_upper", 0.030, 0.0032, 0.0008, 200.0),
-        FloatSegment("top", 0.120, 0.0007, 0.0007, 600.0),
+        FloatSegment("foot", 0.060, 0.0005, 0.0005, 1600.0),
+        FloatSegment("body_lower", 0.030, 0.0008, 0.0031, 200.0),
+        FloatSegment("body_mid", 0.030, 0.0031, 0.0031, 200.0),
+        FloatSegment("body_upper", 0.030, 0.0031, 0.0008, 200.0),
+        FloatSegment("top", 0.120, 0.0008, 0.0005, 600.0),
     )
 
 
@@ -228,12 +229,15 @@ class FloatParams:
     top_segment: str = P("top", "-")
     mark_spacing: float = P(0.010, "m", status="placeholder")
     slice_length: float = P(0.004, "m", status="ext")
-    exposure_marks_unbaited: float = P(7.0, "-", status="ext")  # エサ無しのトップ露出 → オモリ自動計算
+    exposure_marks_unbaited: float = P(9.0, "-", status="ext")  # エサ無しのトップ露出 → オモリ自動計算
     added_mass_coeff_normal: float = P(1.0, "-", status="standard")  # 円柱
     added_mass_ratio_axial: float = P(0.05, "-", status="placeholder")
     end_drag_coeff: float = P(0.3, "-", status="placeholder")
     contact_angle: float = P(1.5708, "rad", status="placeholder")  # π/2 で表面張力の鉛直成分ゼロ
     contact_line_friction: float = P(0.5, "Pa s", status="placeholder")
+    # 道糸の竿側がウキに掛かる位置（下端からの弧長）。へらウキは足をウキゴムで道糸に留めるので、
+    # 竿からの張力は上側のウキゴム（足の上端付近）に掛かり、オモリ側は下端に掛かる
+    main_line_attach: float = P(0.055, "m", status="ext")
 
 
 # ---------------------------------------------------------------------------

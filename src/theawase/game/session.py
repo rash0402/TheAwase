@@ -25,8 +25,7 @@ class SessionConfig:
     trigger_window: float = 0.35  # [s]
     trigger_rate: float = 0.4  # 立てている最中の角速度の下限 [rad/s]
     eval_time: float = 0.8  # アワセ開始から結果を確定するまでの物理時間 [s]
-    result_hold: float = 1.5  # 結果を見せる最短時間（物理時間）[s]
-    reset_tolerance: float = 0.06  # 竿をこの角度差 [rad] 以内に戻したら打ち返す
+    reset_tolerance: float = 0.06  # 打ち返し後、竿がこの角度差 [rad] 以内に戻るまで入力を待つ
     angle_min_offset: float = -0.15  # 竿角の下限（既定角からの差）[rad]
     angle_max_offset: float = 1.0  # 竿角の上限（既定角からの差）[rad]
 
@@ -34,7 +33,7 @@ class SessionConfig:
 class Phase(enum.Enum):
     FISHING = "fishing"  # 待ち（ウキを見る）
     AWASE = "awase"  # 合わせた直後、物理の結果待ち
-    RESULT = "result"  # 結果表示中（竿を戻すと打ち返し）
+    RESULT = "result"  # 結果表示中（回収キーで打ち返し）
 
 
 RESULT_TEXT = {
@@ -116,7 +115,7 @@ class GameSession:
         self.snapshot: Snapshot = self.world.snapshot()
 
     def recast(self) -> None:
-        """打ち返し（エサを付け直して新しい 1 投）。"""
+        """回収して打ち返す（毎回新しいエサを付けて新しい 1 投）。"""
         self.round_no += 1
         self._new_round()
 
@@ -132,10 +131,6 @@ class GameSession:
     def update(self, frame_dt: float, angle: float) -> Snapshot:
         """描画 1 フレームぶん進める。angle は竿の仰角 [rad]（クランプ済みでなくてよい）。"""
         angle = self.clamp_angle(angle)
-        if self.phase is Phase.RESULT and self.world.t - self.result_t >= self.cfg.result_hold:
-            if abs(angle - self.rest_angle) <= self.cfg.reset_tolerance:
-                self.recast()
-                # 新しい投の竿は既定角から始まる。入力の角度との差は次のフレームで補間される
         snap = self.sim.advance(frame_dt, HandInput(self.pivot, angle))
         self.snapshot = snap
         w = self.world

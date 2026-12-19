@@ -135,7 +135,7 @@ class FloatProfile:
 # ----------------------------------------------------------------------
 class FloatView:
     SCALE = 4800.0  # px/m
-    WIDTH_EXAGGERATION = 1.8  # 細いトップを見やすくする横方向の誇張
+    WIDTH_EXAGGERATION = 1.0  # 横方向の誇張なし（実物の太さ）
 
     def __init__(self, rect: pygame.Rect, profile: FloatProfile):
         self.profile = profile
@@ -189,7 +189,7 @@ class FloatView:
         self._last_top, self._last_t = top, snap.t
         self.ripples = [r for r in self.ripples if snap.t - r[1] < 2.0 and snap.t >= r[1]]
 
-    def draw(self, surf: pygame.Surface, snap: Snapshot, line_to=None) -> None:
+    def draw(self, surf: pygame.Surface, snap: Snapshot, line_len: float | None = None) -> None:
         self._update_ripples(snap)
         cam = self._cam(snap)
         surf.set_clip(self.rect)
@@ -295,12 +295,20 @@ class FloatView:
             cx, cy = cam.w2s(*wp)
             pygame.draw.ellipse(surf, (200, 220, 215), pygame.Rect(int(cx - 9), int(cy - 2), 18, 4), 1)
         surf.blit(layer, self.rect)
-        if L > 1e-6 and topp[1] > 0.0 and line_to is not None:
-            d = np.array(line_to) - topp
-            n_d = float(np.linalg.norm(d))
-            if n_d > 1e-6:
-                far = topp + d / n_d * 0.5
-                pygame.draw.aaline(surf, (190, 200, 195), cam.w2s(*topp), cam.w2s(*far))
+        if line_len is not None:
+            # 道糸: 足のウキゴムから水中を通って竿先へ。見えるのは水面より上の部分だけ
+            pts = sag_points(snap.float_line_point, snap.rod_tip, line_len, n=60)
+            seg = []
+            for p in pts:
+                if p[1] > 0.0:
+                    seg.append(cam.w2s(*p))
+                elif len(seg) >= 2:
+                    pygame.draw.aalines(surf, (190, 200, 195), False, seg)
+                    seg = []
+                else:
+                    seg = []
+            if len(seg) >= 2:
+                pygame.draw.aalines(surf, (190, 200, 195), False, seg)
         surf.set_clip(None)
 
 
@@ -337,7 +345,7 @@ class OverviewView:
         pygame.draw.line(surf, (210, 180, 120), hin, tip, 2)
         pygame.draw.circle(surf, (230, 200, 150), (int(piv[0]), int(piv[1])), 4)
         # 道糸
-        pts = sag_points(snap.rod_tip, snap.float_top, world.main_line.rest_length)
+        pts = sag_points(snap.rod_tip, snap.float_line_point, world.main_line.rest_length)
         pygame.draw.lines(surf, LINE_COLOR, False, [cam.w2s(*p) for p in pts], 1)
         pygame.draw.line(surf, LINE_COLOR, cam.w2s(*snap.float_bottom), cam.w2s(*snap.sinker), 1)
         # ウキ
@@ -452,6 +460,10 @@ class UnderwaterView:
         sk = np.array(snap.sinker)
         fb = np.array(snap.float_bottom)
         pygame.draw.line(surf, LINE_COLOR, cam.w2s(*fb), cam.w2s(*sk), 1)
+        # 道糸（竿側）は上側のウキゴムから
+        pts = sag_points(snap.float_line_point, snap.rod_tip, world.main_line.rest_length, n=40)
+        pygame.draw.lines(surf, LINE_COLOR, False, [cam.w2s(*p) for p in pts], 1)
+        pygame.draw.line(surf, (240, 90, 60), cam.w2s(*fb), cam.w2s(*snap.float_top), 2)
         for b in snap.baits:
             if world.harisu[b.name].broken:
                 continue

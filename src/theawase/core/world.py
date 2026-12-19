@@ -78,6 +78,7 @@ class Snapshot:
     float_top: tuple[float, float]
     float_bottom: tuple[float, float]
     float_angle: float
+    float_line_point: tuple[float, float]  # 道糸の竿側が掛かる点（上側のウキゴム）
     float_exposure_marks: float
     sinker: tuple[float, float]
     main_line_tension: float
@@ -166,7 +167,9 @@ class World:
             raise ValueError(f"未知の start: {start}")
         tip_y = rig_design.equilibrium_exposure(self.float, apparent, env)
         rod_tip = self.rod.tip()
-        dy = rod_tip[1] - tip_y
+        self.main_attach_s = min(max(p.float.main_line_attach, 0.0), self.float.total_length)
+        attach_y = tip_y - (self.float.total_length - self.main_attach_s)
+        dy = rod_tip[1] - attach_y
         dist = L.initial_slack_ratio * L.air_length
         dx = math.sqrt(max(dist * dist - dy * dy, 0.0))
         self.float.place_upright(tip_y, rod_tip[0] + dx)
@@ -356,7 +359,8 @@ class World:
         # 4) 糸の張力
         rod_tip, rod_tip_v = self.rod.tip(), self.rod.tip_velocity()
         fl = self.float
-        top_p, top_v = fl.top_point(), fl.point_velocity(fl.total_length)
+        # 道糸の竿側は上側のウキゴム（足）に掛かる
+        top_p, top_v = fl.point(self.main_attach_s), fl.point_velocity(self.main_attach_s)
         bot_p, bot_v = fl.bottom_point(), fl.point_velocity(0.0)
         f_main = self.main_line.force_on_a(top_p, top_v, rod_tip, rod_tip_v)
         f_lower = self.lower_line.force_on_a(bot_p, bot_v, self.sinker.pos, self.sinker.vel)
@@ -423,7 +427,7 @@ class World:
         alpha_rod = self.rod.angular_acceleration(-f_main)
         self.rod.integrate(self._guard(alpha_rod, lim_al), h)
 
-        acc_f, alpha_f = fl.compute([(fl.total_length, f_main), (0.0, f_float_bottom)])
+        acc_f, alpha_f = fl.compute([(self.main_attach_s, f_main), (0.0, f_float_bottom)])
         fl.integrate(self._guard(acc_f, lim_a), self._guard(alpha_f, lim_al), h)
 
         acc_s = self.sinker.acceleration(f_sinker, u_sinker, h)
@@ -553,7 +557,7 @@ class World:
         return Snapshot(
             t=self.t, rod_tip=tuple(self.rod.tip()), rod_hinge=tuple(self.rod.hinge()),
             rod_pivot=tuple(self.rod.pivot), rod_bend=self.rod.bend,
-            float_top=tuple(fl.top_point()), float_bottom=tuple(fl.bottom_point()), float_angle=fl.phi,
+            float_top=tuple(fl.top_point()), float_bottom=tuple(fl.bottom_point()), float_angle=fl.phi, float_line_point=tuple(fl.point(self.main_attach_s)),
             float_exposure_marks=fl.exposure_marks(), sinker=tuple(self.sinker.pos),
             main_line_tension=self.main_line.tension, lower_line_tension=self.lower_line.tension,
             baits=baits, fish=fish, result=self.result,

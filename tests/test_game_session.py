@@ -48,12 +48,14 @@ def test_session_awase_result_and_recast():
     assert s.result.kind in ("hooked", "slipped", "shallow", "miss", "foul", "tippet_break")
     assert s.attempts == 1
     assert s.result.details  # 吸い込みからの時間などの説明が付く
-    # 竿を立てたままでは打ち返さない
+    # 結果は回収（Space）まで残り、回収すると新しいエサで次の投になる
     for _ in range(int(2.0 / dt)):
-        s.update(dt, rest + 0.14)
-    assert s.round_no == 0
+        s.update(dt, rest)
+    assert s.round_no == 0 and s.phase is Phase.RESULT
+    s.recast()
     s.update(dt, rest)
     assert s.round_no == 1 and s.phase is Phase.FISHING
+    assert all(b.has_bait and b.state.value == "free" for b in s.world.baits)
 
 
 def test_app_renders_headless(tmp_path):

@@ -4,8 +4,8 @@
     マウスの上下      竿を立てる／寝かせる（画面の上へ動かすほど竿が立つ）
     素早く上へ        アワセ
     Tab              水中ビューの表示／非表示（隠すとウキだけで勝負する「本番」）
-    R                打ち返し（エサを付け直す）
-    P / Space        一時停止
+    Space / R        回収して打ち返し（毎回新しいエサが付く）
+    P                一時停止
     F                フルスクリーン切り替え
     H                操作説明の表示切り替え
     Esc / Q          終了
@@ -39,7 +39,7 @@ RESULT_COLOR = {
 HELP_LINES = [
     "マウスを上へ動かすと竿が立つ。素早く上げるとアワセ。",
     "ウキのトップの動き（ナジミ・サワリ・アタリ）を読んで合わせる。",
-    "Tab: 水中ビュー切替　R: 打ち返し　P: 一時停止　F: 全画面　H: 説明　Esc: 終了",
+    "Space: 回収→新しいエサで打ち返し　Tab: 水中ビュー　P: 一時停止　F: 全画面　H: 説明　Esc: 終了",
 ]
 
 
@@ -112,9 +112,12 @@ class App:
             if k == pygame.K_TAB:
                 self.show_underwater = not self.show_underwater
                 self._layout()
-            elif k == pygame.K_r:
+            elif k in (pygame.K_SPACE, pygame.K_r):
                 self.session.recast()
-            elif k in (pygame.K_p, pygame.K_SPACE):
+                self.paused = False
+                # 新しい投の竿は既定角から始まるので、マウスが既定角付近に戻るまで入力を使わない
+                self.armed = abs(self.mouse_angle() - self.session.rest_angle) <= self.session.cfg.reset_tolerance
+            elif k == pygame.K_p:
                 self.paused = not self.paused
             elif k == pygame.K_h:
                 self.show_help = not self.show_help
@@ -141,7 +144,7 @@ class App:
         snap = s.snapshot
         scr = self.screen
         scr.fill((0, 0, 0))
-        self.float_view.draw(scr, snap, line_to=snap.rod_tip)
+        self.float_view.draw(scr, snap, line_len=s.world.main_line.rest_length)
         self.overview.draw(scr, snap, s.world, show_fish=self.show_underwater)
         if self.show_underwater:
             self.underwater.draw(scr, snap, s.world)
@@ -163,6 +166,31 @@ class App:
         pygame.draw.rect(scr, (220, 200, 150), pygame.Rect(r.left - 3, int(y) - 3, r.w + 6, 6))
         text(scr, "竿", (r.centerx, r.top - 4), 13, SUBTEXT, anchor="midbottom")
 
+    def _draw_status(self, scr) -> None:
+        """結果やお知らせは全体図パネルの右上に控えめに出す（ウキには重ねない）。"""
+        s = self.session
+        ov = self.overview.rect
+        x = ov.right - 12
+        if s.phase is Phase.RESULT and s.result is not None:
+            res = s.result
+            col = RESULT_COLOR.get(res.kind, (225, 225, 215))
+            lines = [(res.title, 20, col), (res.subtitle, 13, SUBTEXT)] + [(d, 13, TEXT) for d in res.details]
+            lines.append(("Space で回収して打ち返し", 13, (240, 215, 150)))
+            h = sum(sz + 6 for _, sz, _ in lines) + 8
+            w = max(fonts.get(sz).size(t)[0] for t, sz, _ in lines) + 20
+            box = pygame.Rect(x + 6 - w, ov.top + 6, w, h)
+            panel = pygame.Surface(box.size, pygame.SRCALPHA)
+            panel.fill((10, 16, 20, 170))
+            scr.blit(panel, box)
+            y = box.top + 6
+            for t, sz, c in lines:
+                text(scr, t, (x, y), sz, c, anchor="topright", shadow=False)
+                y += sz + 6
+        elif s.phase is Phase.AWASE:
+            text(scr, "アワセ…", (x, ov.top + 8), 15, (230, 225, 200), anchor="topright", shadow=False)
+        elif s.baits_left() == 0:
+            text(scr, "エサがない。Space で回収して打ち返し", (x, ov.top + 8), 14, (240, 215, 150), anchor="topright", shadow=False)
+
     def _draw_hud(self, scr) -> None:
         s = self.session
         fv = self.float_view.rect
@@ -174,34 +202,14 @@ class App:
                                                               ("スレ", "foul"), ("切れ", "tippet_break")) if sc[key])
         if miss_line:
             text(scr, miss_line, (12, 62), 13, SUBTEXT)
-        if s.baits_left() == 0 and s.phase is Phase.FISHING:
-            text(scr, "エサがなくなった。R で打ち返し", (fv.centerx, fv.top + 90), 18, (250, 220, 140), anchor="center")
         self._draw_rod_meter(scr)
-
-        if s.phase is Phase.RESULT and s.result is not None:
-            res = s.result
-            col = RESULT_COLOR.get(res.kind, (230, 230, 230))
-            box = pygame.Rect(0, 0, min(fv.w - 60, 560), 70 + 22 * len(res.details) + 30)
-            box.center = (fv.centerx, fv.top + 150 + box.h // 2 - 40)
-            panel = pygame.Surface(box.size, pygame.SRCALPHA)
-            panel.fill((0, 0, 0, 150))
-            scr.blit(panel, box)
-            text(scr, res.title, (box.centerx, box.top + 10), 30, col, anchor="midtop")
-            text(scr, res.subtitle, (box.centerx, box.top + 48), 15, SUBTEXT, anchor="midtop")
-            y = box.top + 74
-            for d in res.details:
-                text(scr, d, (box.centerx, y), 14, TEXT, anchor="midtop")
-                y += 22
-            waiting = s.world.t - s.result_t >= s.cfg.result_hold
-            text(scr, "竿を下ろすと打ち返し" if waiting else "", (box.centerx, box.bottom - 24), 14, (250, 220, 140), anchor="midtop")
-        elif s.phase is Phase.AWASE:
-            text(scr, "アワセ！", (fv.centerx, fv.top + 110), 26, (250, 240, 200), anchor="center")
+        self._draw_status(scr)
 
         if not self.armed:
-            text(scr, "マウスを画面の下のほうへ動かして竿を構えてください", (fv.centerx, fv.top + 130), 18, (250, 220, 140), anchor="center")
+            text(scr, "マウスを画面の下のほうへ動かして竿を構えてください", (self.overview.rect.centerx, self.overview.rect.top + 30), 15, (250, 220, 140), anchor="center")
         if self.paused:
             text(scr, "一時停止中（P で再開）", (fv.centerx, fv.centery), 24, (250, 250, 250), anchor="center")
-        if self.show_help:
+        if self.show_help and s.phase is not Phase.RESULT:
             ov = self.overview.rect
             y = ov.bottom - 8 - 17 * len(HELP_LINES)
             for ln in HELP_LINES:
@@ -224,6 +232,8 @@ class App:
             dt = fixed_dt if fixed_dt is not None else now - last
             last = now
             if demo:
+                if self.session.phase is Phase.RESULT and self.session.world.t - self.session.result_t > 2.0:
+                    self.session.recast()
                 angle = demo.angle(self.session)
             else:
                 angle = self.mouse_angle()
