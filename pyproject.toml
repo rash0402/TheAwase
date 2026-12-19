@@ -22,6 +22,11 @@ dependencies = [
 dev = [
     "pytest>=7.0.0",
 ]
+# 魚の画像を元画像から切り抜き直すときだけ使う（tools/cut_fish_sprites.py）
+assets = [
+    "scipy>=1.10",
+    "pillow>=9.0",
+]
 
 [project.scripts]
 theawase = "theawase.game.app:main"

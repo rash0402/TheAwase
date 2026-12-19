@@ -78,3 +78,24 @@ def test_app_renders_headless(tmp_path):
         assert out.stat().st_size > 0
     finally:
         pygame.quit()
+
+
+def test_photo_fish_sprite_loads_and_draws():
+    """assets/fish の切り抜き画像が読み込め、向き・口の開きを変えて描けること。"""
+    import math
+    import os
+
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    import pygame
+
+    from theawase.game.fishart import PhotoHeraArtist, make_artist
+
+    pygame.display.init()
+    pygame.display.set_mode((8, 8))
+    art = make_artist(0.35, 0.14)
+    assert isinstance(art, PhotoHeraArtist)
+    surf = pygame.Surface((800, 600), pygame.SRCALPHA)
+    for k, (psi, gape) in enumerate([(0.0, 0.005), (math.pi, 0.015), (0.4, 0.01), (math.pi - 0.4, 0.005)]):
+        art.draw(surf, (400, 300), psi, 1200.0, 0.1 * k, swim=0.5, state="吸い込み", gape=gape)
+    # 何か描かれている（中央付近が透明でない）
+    assert surf.get_at((400, 300)).a > 0

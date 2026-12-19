@@ -16,6 +16,7 @@ import pygame
 
 from theawase.core.world import Snapshot
 from theawase.game import fonts
+from theawase.game.fishart import make_artist
 
 # 色
 SKY_TOP = (22, 40, 38)
@@ -445,6 +446,9 @@ class UnderwaterView:
         self.center = None
         self.outline = _fish_outline(params.fish.length, params.fish.body_depth)
         self.tail = _tail(params.fish.length, params.fish.body_depth)
+        self.artist = make_artist(params.fish.length, params.fish.body_depth)
+        self._gape_range = {"gape_rest": params.suction.gape_rest, "gape_max": params.suction.gape_max}
+        self._last = {}
 
     def set_rect(self, rect: pygame.Rect) -> None:
         self.rect = rect
@@ -491,6 +495,19 @@ class UnderwaterView:
         if f.flow_speed > 0.01:  # 吸い込み流
             p0 = cam.w2s(*(m + e * 0.03))
             pygame.draw.line(surf, (140, 220, 255), p0, cam.w2s(*m), 1)
+
+    def _draw_mouth(self, surf, cam: Camera, f) -> None:
+        """口の開き（誇張）と吸い込み流の表示。"""
+        e = np.array([math.cos(f.psi), math.sin(f.psi)])
+        n = np.array([-e[1], e[0]])
+        m = np.array(f.mouth)
+        g = f.gape * 0.5 * 3.0
+        a, b = cam.w2s(*(m + n * g)), cam.w2s(*(m - n * g))
+        back = cam.w2s(*(m - e * 0.012))
+        if f.gape > 0.0055:
+            pygame.draw.polygon(surf, (40, 20, 20), [back, a, b])
+        if f.flow_speed > 0.01:
+            pygame.draw.line(surf, (140, 220, 255), cam.w2s(*(m + e * 0.03)), cam.w2s(*m), 1)
 
     def _draw_tackle(self, surf, cam: Camera, snap: Snapshot, world, bait_scale: float):
         sk = np.array(snap.sinker)
@@ -540,7 +557,14 @@ class UnderwaterView:
                 surf.blit(sf, (bp[0] - r, bp[1] - r))
         self._draw_tackle(surf, cam, snap, world, 3.0)
         for f in snap.fish:
-            self._draw_fish(surf, cam, f)
+            prev = self._last.get(f.name)
+            speed = 0.0
+            if prev is not None and snap.t > prev[0]:
+                speed = math.hypot(f.pos[0] - prev[1][0], f.pos[1] - prev[1][1]) / (snap.t - prev[0])
+            self._last[f.name] = (snap.t, f.pos)
+            self.artist.draw(surf, cam.w2s(*f.pos), f.psi, cam.scale, snap.t, swim=min(speed / 0.1, 1.0),
+                             state=f.state, gape=f.gape, **self._gape_range)
+            self._draw_mouth(surf, cam, f)
             hx, hy = cam.w2s(*(np.array(f.pos) + np.array([0, self.params.fish.body_depth * 0.7])))
             text(surf, f.state, (hx, hy), 14, STATE_COLOR.get(f.state, TEXT), anchor="midbottom")
 
@@ -586,6 +610,17 @@ class UnderwaterView:
 # ----------------------------------------------------------------------
 # 釣れたときの演出（口掛かりの結果が出た後だけ。事前にタイミングを示すものではない）
 # ----------------------------------------------------------------------
+_ARTISTS: dict = {}
+
+
+def _shared_artist(params):
+    """演出用の魚の絵（画像の読み込みは一度だけ）。"""
+    key = (params.fish.length, params.fish.body_depth)
+    if key not in _ARTISTS:
+        _ARTISTS[key] = make_artist(*key)
+    return _ARTISTS[key]
+
+
 class CatchShow:
     """口掛かり後、メイン画面（ウキの視点）にヘラブナが浮いて取り込まれる場面を出す。
 
@@ -603,6 +638,8 @@ class CatchShow:
         self.mass = params.fish.mass
         self.outline = _fish_outline(params.fish.length, params.fish.body_depth)
         self.tail = _tail(params.fish.length, params.fish.body_depth)
+        self.artist = _shared_artist(params)
+        self.gape_rest, self.gape_max = params.suction.gape_rest, params.suction.gape_max
         rng = np.random.default_rng(seed)
         self.drops = [(rng.uniform(-0.6, 0.6), rng.uniform(-1.0, -0.2), rng.uniform(0.6, 1.4)) for _ in range(46)]
 
@@ -630,24 +667,12 @@ class CatchShow:
             k = min((tau - self.T_NET) / 1.2, 1.0)
             x_off = -k * rect.w * 0.08
         cxf = cx + x_off
-        body = self._fish_points(cxf, cy + bob, sc, tilt, self.outline)
-        tail = self._fish_points(cxf, cy + bob, sc, tilt, self.tail)
-        dorsal_src = [(0.12 * self.length, 0.0), (-0.02 * self.length, 0.0), (-0.06 * self.length, 0.0)]
         layer = pygame.Surface(rect.size, pygame.SRCALPHA)
-        off = (-rect.left, -rect.top)
-        mv = lambda pts: [(x + off[0], y + off[1]) for x, y in pts]  # noqa: E731
-        pygame.draw.polygon(layer, (150, 140, 95), mv(tail))
-        pygame.draw.polygon(layer, (196, 196, 172), mv(body))
-        half = len(self.outline) // 2
-        back = self._fish_points(cxf, cy + bob, sc, tilt, self.outline[:half] + [(x, y * 0.45) for x, y in reversed(self.outline[:half])])
-        pygame.draw.polygon(layer, (118, 128, 96), mv(back))
-        sheen = self._fish_points(cxf, cy + bob, sc, tilt, [(x, y * 0.25 - 0.004) for x, y in self.outline[:half]])
-        pygame.draw.lines(layer, (235, 220, 150), False, mv(sheen), 2)
-        pygame.draw.polygon(layer, (90, 96, 76), mv(body), 2)
-        eye = self._fish_points(cxf, cy + bob, sc, tilt, [(0.37 * self.length, 0.012)])[0]
-        pygame.draw.circle(layer, (25, 22, 18), (int(eye[0] + off[0]), int(eye[1] + off[1])), max(3, int(sc * 0.006)))
-        pygame.draw.circle(layer, (230, 200, 120), (int(eye[0] + off[0]), int(eye[1] + off[1])), max(4, int(sc * 0.006)) + 2, 1)
-        del dorsal_src
+        # 頭を左にして水面に横たわる（空気を吸って口を少し開ける）
+        self.artist.draw(layer, (cxf - rect.left, cy + bob - rect.top), math.pi - tilt, sc, tau,
+                         swim=0.8 if u < 1.0 else 0.35, state="回遊",
+                         gape=self.gape_rest + (self.gape_max - self.gape_rest) * 0.3 * (1 + math.sin(tau * 4.0)) / 2,
+                         gape_rest=self.gape_rest, gape_max=self.gape_max)
         # 水面より下は水の色を重ねて沈んで見せる
         wl = waterline - rect.top
         under = pygame.Rect(0, wl, rect.w, rect.h - wl)

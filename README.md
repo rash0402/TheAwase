@@ -78,6 +78,16 @@ params/
 手元(入力) → 竿 ─道糸─ ウキ ─道糸─ オモリ ─ハリス×2─ ハリ+エサ ← 吸い込み流・魚体まわりの流れ ← 魚
 ```
 
+## 魚の画像
+
+水中ビューと釣れた場面の魚は `assets/fish/` の切り抜き画像（作者が Gemini で生成した画像から作成）で描く。
+姿勢は 3 枚（`hera_side` 通常・`hera_approach` 餌に寄る・`hera_suck` 口を開けて吸い込む）を行動状態と口の開きで重ねて切り替え、
+体の後半を短冊に分けてしならせ、尾びれの幅の伸び縮みで尾の振りを見せる。右向きは左右反転。
+`hera_top`（上面）・`hera_front`（正面）は今は未使用。画像が見つからないときは手続き生成の絵に戻る。
+
+元画像から切り抜き直すとき: `pip install -e ".[assets]"` のあと
+`python tools/cut_fish_sprites.py 元画像のフォルダ assets/fish`（views.png / approach.png / suck.png を置く）。
+
 ## 開発
 
 ```bash

@@ -7,6 +7,7 @@
 **TheAwase** は「アワセの瞬間」のみに特化した、物理駆動型ヘラブナ釣りシミュレータ。
 v0.2.0 で旧 Pygame 版を破棄し、描画から分離した**物理コア**（`src/theawase/core/`）をゼロから作り直した。
 ゲーム画面は `src/theawase/game/`（pygame-ce）。コアの `Snapshot` を読んで描画し、手元の竿角だけを入力として渡す。
+魚の絵は `assets/fish/` の切り抜き画像（`game/fishart.py` の `PhotoHeraArtist`、作り直しは `tools/cut_fish_sprites.py`）。
 ゲーム側に正解タイミングの窓やゲージは持たない（結果は `classify_awase` で物理イベントから決める）。
 
 - フッキング成否は物理量だけで決める（魚の内部タイマーや判定時間窓を書き込まない）。
