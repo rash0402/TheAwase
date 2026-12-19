@@ -83,13 +83,14 @@ class App:
         self.overview = OverviewView(pygame.Rect(0, WINDOW[1] - OVERVIEW_H, 640, OVERVIEW_H))
         self.underwater = UnderwaterView(pygame.Rect(640, 0, 640, WINDOW[1]), p)
         self._layout()
-        self.ref_y = WINDOW[1] - 40  # この高さが既定の竿角
+        self.ref_y = WINDOW[1] - 40  # この高さが既定の竿角（構えたときのマウスの高さに合わせ直す）
         pygame.mouse.set_pos((WINDOW[0] // 4, self.ref_y))
         self._round_seen = session.round_no
         self.fps = 0.0
         self.rt_ratio = 1.0
         # 起動直後はマウスの位置が分からないので、竿を既定角まで下ろすまで入力を使わない
-        self.armed = abs(self.mouse_angle() - session.rest_angle) <= session.cfg.reset_tolerance
+        self.armed = False
+        self._try_arm()
 
     def _layout(self) -> None:
         w = 640 if self.show_underwater else WINDOW[0]
@@ -98,6 +99,16 @@ class App:
         self.overview.reset()
 
     # ------------------------------------------------------------------
+    ARM_ZONE = 0.5  # マウスが画面の高さのこの割合より下にあれば構えられる
+
+    def _try_arm(self) -> bool:
+        """マウスが画面の下半分にあれば、その高さを既定の竿角として構える（竿が跳ねないように）。"""
+        _, my = pygame.mouse.get_pos()
+        if my >= WINDOW[1] * self.ARM_ZONE:
+            self.ref_y = my
+            self.armed = True
+        return self.armed
+
     def mouse_angle(self) -> float:
         _, my = pygame.mouse.get_pos()
         return self.session.rest_angle + (self.ref_y - my) / self.sensitivity
@@ -116,7 +127,8 @@ class App:
                 self.session.recast()
                 self.paused = False
                 # 新しい投の竿は既定角から始まるので、マウスが既定角付近に戻るまで入力を使わない
-                self.armed = abs(self.mouse_angle() - self.session.rest_angle) <= self.session.cfg.reset_tolerance
+                self.armed = False
+                self._try_arm()
             elif k == pygame.K_p:
                 self.paused = not self.paused
             elif k == pygame.K_h:
@@ -206,7 +218,7 @@ class App:
         self._draw_status(scr)
 
         if not self.armed:
-            text(scr, "マウスを画面の下のほうへ動かして竿を構えてください", (self.overview.rect.centerx, self.overview.rect.top + 30), 15, (250, 220, 140), anchor="center")
+            text(scr, "マウスを画面の下半分へ動かすと竿を構えます", (self.overview.rect.centerx, self.overview.rect.top + 30), 15, (250, 220, 140), anchor="center")
         if self.paused:
             text(scr, "一時停止中（P で再開）", (fv.centerx, fv.centery), 24, (250, 250, 250), anchor="center")
         if self.show_help and s.phase is not Phase.RESULT:
@@ -236,10 +248,9 @@ class App:
                     self.session.recast()
                 angle = demo.angle(self.session)
             else:
-                angle = self.mouse_angle()
                 if not self.armed:
-                    self.armed = abs(angle - self.session.rest_angle) <= self.session.cfg.reset_tolerance
-                    angle = self.session.rest_angle
+                    self._try_arm()
+                angle = self.mouse_angle() if self.armed else self.session.rest_angle
             self.update(dt, angle)
             self.draw()
             clock.tick(60 if fixed_dt is None else 0)
@@ -270,7 +281,8 @@ def main(argv: list[str] | None = None) -> int:
 
     params = load_params(*a.params) if a.params else CoreParams()
     seed = a.seed if a.seed is not None else int(time.time()) % 100000
-    pygame.init()
+    pygame.display.init()  # 音は使わないのでミキサーは初期化しない
+    pygame.font.init()
     session = GameSession(params, SessionConfig(), seed=seed)
     app = App(session, show_underwater=not a.hide_underwater, sensitivity=a.sensitivity)
     try:
