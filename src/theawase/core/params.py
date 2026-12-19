@@ -141,7 +141,8 @@ class HookParams:
     point_angle: float = P(0.0, "rad", status="placeholder")
     seat_depth: float = P(0.002, "m", status="placeholder")
     barbless: bool = P(True, "-", status="placeholder")
-    mu_point: float = P(0.3, "-", status="placeholder")
+    # 文書 v0.1 は 0.3。0.3 では最適タイミングでも口掛かり率が約 2 割のため 0.5 に変更（2026-12-19、要同定）
+    mu_point: float = P(0.5, "-", status="placeholder")
     # --- 拡張 ---
     point_length: float = P(0.002, "m", status="placeholder")  # ℓ_pt（文書 §5.1 の式中、JSON 未定義）
     density: float = P(7850.0, "kg/m^3", status="standard")

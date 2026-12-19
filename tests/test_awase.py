@@ -13,8 +13,7 @@ from theawase.core.hooking import classify_awase
 from theawase.core.params import CoreParams
 from theawase.core.scenarios import awase, bite_ready_world, run_until
 
-# 文書 v0.1 の μ_p = 0.3 は仮置きで、最適タイミングでも口掛かり率が 2 割程度になる。
-# ここでは「タイミングに対する結果の並び」を検証したいので μ_p = 0.5 を使う。
+# 既定値 μ_p = 0.5 を明示して使う（文書 v0.1 の 0.3 では最適タイミングでも口掛かり率が 2 割程度）。
 MU = 0.5
 SEEDS = range(6)
 

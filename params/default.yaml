@@ -83,7 +83,7 @@ hook:
   point_angle: {value: 0.0, unit: rad, status: placeholder}
   seat_depth: {value: 0.002, unit: m, status: placeholder}
   barbless: {value: true, unit: '-', status: placeholder}
-  mu_point: {value: 0.3, unit: '-', status: placeholder}
+  mu_point: {value: 0.5, unit: '-', status: placeholder}
   point_length: {value: 0.002, unit: m, status: placeholder}
   density: {value: 7850.0, unit: kg/m^3, status: standard}
 
