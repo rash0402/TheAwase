@@ -41,7 +41,8 @@ Space で回収すると、新しいエサを付けて次の投に移ります�
 ```bash
 theawase --hide-underwater           # 本番モードで起動
 theawase --params my.yaml            # 物理パラメータを重ねがけ
-theawase --sensitivity 400           # マウス感度（竿 1 rad あたりの移動量 px。小さいほど敏感）
+theawase --sensitivity 1500          # マウス感度（竿 1 rad あたりの移動量 px、既定 1000。大きいほど鈍い）
+theawase --rest-band 20              # 竿掛けの遊び（この px までのマウスの揺れでは竿が動かない、既定 14）
 theawase --seed 42                   # 魚の行動の乱数を固定
 ```
 

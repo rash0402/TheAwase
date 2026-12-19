@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
 import time
@@ -26,7 +27,7 @@ import pygame
 
 from theawase.core.params import CoreParams, load_params
 from theawase.game import fonts
-from theawase.game.render import SUBTEXT, TEXT, FloatProfile, FloatView, OverviewView, UnderwaterView, text
+from theawase.game.render import SUBTEXT, TEXT, CatchShow, FloatProfile, FloatView, OverviewView, UnderwaterView, text
 from theawase.game.session import GameSession, Phase, SessionConfig
 
 WINDOW = (1280, 720)
@@ -68,10 +69,12 @@ class DemoBot:
 
 
 class App:
-    def __init__(self, session: GameSession, show_underwater: bool = True, sensitivity: float = 600.0):
+    def __init__(self, session: GameSession, show_underwater: bool = True, sensitivity: float = 1000.0,
+                 rest_band: float = 14.0):
         self.session = session
         self.show_underwater = show_underwater
         self.sensitivity = sensitivity  # px/rad
+        self.rest_band = rest_band  # 竿掛け: 構えた高さから ±この px の間は竿が動かない（手の小さな揺れを吸収）
         self.show_help = True
         self.paused = False
         flags = pygame.SCALED | pygame.RESIZABLE
@@ -111,7 +114,10 @@ class App:
 
     def mouse_angle(self) -> float:
         _, my = pygame.mouse.get_pos()
-        return self.session.rest_angle + (self.ref_y - my) / self.sensitivity
+        d = self.ref_y - my
+        # 竿掛けに置いている間（小さな揺れ）は動かない。帯の外は帯の端からの距離で連続に動く
+        d = math.copysign(max(abs(d) - self.rest_band, 0.0), d)
+        return self.session.rest_angle + d / self.sensitivity
 
     def handle_event(self, ev) -> bool:
         if ev.type == pygame.QUIT:
@@ -142,6 +148,11 @@ class App:
             return
         t_sim0 = self.session.world.t
         self.session.update(dt, angle)
+        res = self.session.result
+        if res is not None and res.kind == "hooked" and self.float_view.show is None:
+            snap = self.session.snapshot
+            self.float_view.celebrate(CatchShow(self.session.world.params, snap.t, self.session.hits,
+                                                seed=self.session.round_no), snap.float_top[0])
         if self.session.round_no != self._round_seen:
             self._round_seen = self.session.round_no
             self.float_view.reset()
@@ -208,7 +219,7 @@ class App:
         fv = self.float_view.rect
         text(scr, "TheAwase", (12, 10), 22, TEXT)
         rate = f"{100 * s.hits / s.attempts:.0f}%" if s.attempts else "-"
-        text(scr, f"{s.round_no + 1} 投目　アワセ {s.attempts} 回　口掛かり {s.hits}（{rate}）", (12, 40), 15, TEXT)
+        text(scr, f"{s.round_no + 1} 投目　アワセ {s.attempts} 回　釣果 {s.hits} 枚（{rate}）", (12, 40), 15, TEXT)
         sc = s.score
         miss_line = "　".join(f"{k} {sc[key]}" for k, key in (("空振り", "miss"), ("すっぽ抜け", "slipped"), ("浅掛かり", "shallow"),
                                                               ("スレ", "foul"), ("切れ", "tippet_break")) if sc[key])
@@ -244,7 +255,7 @@ class App:
             dt = fixed_dt if fixed_dt is not None else now - last
             last = now
             if demo:
-                if self.session.phase is Phase.RESULT and self.session.world.t - self.session.result_t > 2.0:
+                if self.session.phase is Phase.RESULT and self.session.world.t - self.session.result_t > 6.0:
                     self.session.recast()
                 angle = demo.angle(self.session)
             else:
@@ -270,7 +281,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--params", nargs="*", default=[], help="物理パラメータ YAML / JSON（複数指定で後のものが優先）")
     ap.add_argument("--seed", type=int, default=None, help="乱数シード（省略時は時刻から）")
     ap.add_argument("--hide-underwater", action="store_true", help="水中ビューを隠して起動（本番モード）")
-    ap.add_argument("--sensitivity", type=float, default=600.0, help="マウス感度: 竿 1 rad あたりの移動量 [px]（小さいほど敏感）")
+    ap.add_argument("--sensitivity", type=float, default=1000.0, help="マウス感度: 竿 1 rad あたりの移動量 [px]（小さいほど敏感）")
+    ap.add_argument("--rest-band", type=float, default=14.0, help="竿掛けの遊び: 構えた高さから上下この px までは竿が動かない")
     # 動作確認用
     ap.add_argument("--demo", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--frames", type=int, default=None, help=argparse.SUPPRESS)
@@ -284,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     pygame.display.init()  # 音は使わないのでミキサーは初期化しない
     pygame.font.init()
     session = GameSession(params, SessionConfig(), seed=seed)
-    app = App(session, show_underwater=not a.hide_underwater, sensitivity=a.sensitivity)
+    app = App(session, show_underwater=not a.hide_underwater, sensitivity=a.sensitivity, rest_band=a.rest_band)
     try:
         app.run(max_frames=a.frames, screenshot=a.screenshot, demo=DemoBot() if a.demo else None,
                 fixed_dt=a.fixed_dt, screenshot_at=a.screenshot_at)
