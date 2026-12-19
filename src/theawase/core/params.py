@@ -119,7 +119,7 @@ class ExpelParams:
 @dataclass(frozen=True)
 class BaitParams:
     diameter: float = P(0.008, "m", status="placeholder")
-    density: float = P(1150.0, "kg/m^3", status="placeholder")
+    density: float = P(1070.0, "kg/m^3", status="placeholder")  # 細いトップでなじみ幅が数目盛りになるよう調整
     drag_coeff: float = P(0.47, "-", status="standard")  # 参考値（実装は Re 依存の Clift–Gauvin 式）
     added_mass_coeff: float = P(0.5, "-", status="lit")
     dissolve_rate: float = P(0.01, "1/s", status="placeholder")  # 体積の減衰率 k_m
@@ -213,13 +213,13 @@ class FloatSegment:
 
 def _default_float_segments() -> tuple[FloatSegment, ...]:
     # 典型的なへらウキ（パイプトップ・羽根ボディ・カーボン足）。径は市販品の公称値に合わせた
-    # （パイプトップ外径 元 1.6 mm→先 1.0 mm、ボディ径 約 6.0〜6.3 mm、足径 約 1.0 mm）
+    # （細いムクトップ 外径 元 0.8 mm→先 0.6 mm・長さ 15 cm、ボディ径 約 6.2 mm、足径 約 1.0 mm）
     return (
         FloatSegment("foot", 0.060, 0.0005, 0.0005, 1600.0),
         FloatSegment("body_lower", 0.030, 0.0008, 0.0031, 200.0),
         FloatSegment("body_mid", 0.030, 0.0031, 0.0031, 200.0),
-        FloatSegment("body_upper", 0.030, 0.0031, 0.0008, 200.0),
-        FloatSegment("top", 0.120, 0.0008, 0.0005, 600.0),
+        FloatSegment("body_upper", 0.030, 0.0031, 0.0004, 200.0),
+        FloatSegment("top", 0.150, 0.0004, 0.0003, 900.0),
     )
 
 
@@ -229,7 +229,7 @@ class FloatParams:
     top_segment: str = P("top", "-")
     mark_spacing: float = P(0.010, "m", status="placeholder")
     slice_length: float = P(0.004, "m", status="ext")
-    exposure_marks_unbaited: float = P(9.0, "-", status="ext")  # エサ無しのトップ露出 → オモリ自動計算
+    exposure_marks_unbaited: float = P(13.0, "-", status="ext")  # エサ無しのトップ露出 → オモリ自動計算
     added_mass_coeff_normal: float = P(1.0, "-", status="standard")  # 円柱
     added_mass_ratio_axial: float = P(0.05, "-", status="placeholder")
     end_drag_coeff: float = P(0.3, "-", status="placeholder")

@@ -161,8 +161,10 @@ class FloatProfile:
 # プレイヤー視点
 # ----------------------------------------------------------------------
 class FloatView:
-    SCALE = 4800.0  # px/m
+    SCALE = 3600.0  # px/m（1 目盛り 10 mm = 36 px）
     WIDTH_EXAGGERATION = 1.0  # 横方向の誇張なし（実物の太さ）
+    WATERLINE_MIN = 0.78  # 水面の画面内高さ（上からの割合）。トップが長く出たときは下げて全体を入れる
+    WATERLINE_MAX = 0.95
 
     def __init__(self, rect: pygame.Rect, profile: FloatProfile):
         self.profile = profile
@@ -188,7 +190,8 @@ class FloatView:
             a = int(rng.uniform(8, 28))
             c = tuple(min(255, v + a) for v in SKY_BOTTOM)
             pygame.draw.line(self.bg, c, (x, y), (x + ln, y))
-        self.waterline_y = rect.top + int(rect.h * 0.78)
+        self.waterline_y = rect.top + int(rect.h * self.WATERLINE_MIN)
+        self._wl = float(self.waterline_y)
 
     def reset(self) -> None:
         self.ripples.clear()
@@ -211,6 +214,12 @@ class FloatView:
             self.cam_x += (fx - self.cam_x) * 0.1
         half = 0.38 * self.rect.w / self.SCALE
         self.cam_x = min(max(self.cam_x, fx - half), fx + half)
+        # エサ落ちでトップが長く出たら、水面を画面の下へずらしてトップ全体を入れる
+        need = self.rect.top + max(snap.float_top[1], 0.0) * self.SCALE + 36
+        lo = self.rect.top + self.rect.h * self.WATERLINE_MIN
+        hi = self.rect.top + self.rect.h * self.WATERLINE_MAX
+        self._wl += (min(max(need, lo), hi) - self._wl) * 0.08
+        self.waterline_y = int(round(self._wl))
         cy = (self.waterline_y - self.rect.centery) / self.SCALE
         return Camera(self.rect, (self.cam_x, cy), self.SCALE)
 
