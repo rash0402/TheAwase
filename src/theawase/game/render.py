@@ -94,6 +94,32 @@ def sag_points(a, b, rest_length: float, n: int = 16, gravity_dir=(0.0, -1.0)) -
     return pts
 
 
+def main_line_points(rod_tip, attach, rest_length: float, n: int = 48) -> list[tuple[float, float]]:
+    """道糸（竿先→上側のウキゴム）の見た目の形。
+
+    物理では道糸は質量のない張力要素（たるみ中は張力ゼロ）なので、形は描画で決める。
+    空中はたるみの放物線、水面より下へ垂れる分は水面で支えられて水面に乗り、
+    ウキの近くで水中のウキゴムへ向かって入る（張ったときの直線に沿う）。
+    """
+    pts = sag_points(rod_tip, attach, rest_length, n=n)
+    a = np.asarray(attach, float)
+    t = np.asarray(rod_tip, float)
+    if a[1] >= 0.0 or t[1] <= 0.0:
+        return pts
+    # 張ったときの直線が水面を切る点 Q
+    u = -a[1] / (t[1] - a[1])
+    qx = a[0] + (t[0] - a[0]) * u
+    out = []
+    for x, y in pts:
+        if (x - qx) * (a[0] - qx) > 0.0:  # Q よりウキ側: 水中へ入る直線
+            w = (x - qx) / (a[0] - qx) if abs(a[0] - qx) > 1e-9 else 1.0
+            y_floor = a[1] * w
+        else:
+            y_floor = 0.0
+        out.append((x, max(y, y_floor)))
+    return out
+
+
 class FloatProfile:
     """ウキの形状（下端からの距離 s に対する半径と色）。"""
 
@@ -297,7 +323,7 @@ class FloatView:
         surf.blit(layer, self.rect)
         if line_len is not None:
             # 道糸: 足のウキゴムから水中を通って竿先へ。見えるのは水面より上の部分だけ
-            pts = sag_points(snap.float_line_point, snap.rod_tip, line_len, n=60)
+            pts = main_line_points(snap.rod_tip, snap.float_line_point, line_len, n=120)
             seg = []
             for p in pts:
                 if p[1] > 0.0:
@@ -345,7 +371,7 @@ class OverviewView:
         pygame.draw.line(surf, (210, 180, 120), hin, tip, 2)
         pygame.draw.circle(surf, (230, 200, 150), (int(piv[0]), int(piv[1])), 4)
         # 道糸
-        pts = sag_points(snap.rod_tip, snap.float_line_point, world.main_line.rest_length)
+        pts = main_line_points(snap.rod_tip, snap.float_line_point, world.main_line.rest_length)
         pygame.draw.lines(surf, LINE_COLOR, False, [cam.w2s(*p) for p in pts], 1)
         pygame.draw.line(surf, LINE_COLOR, cam.w2s(*snap.float_bottom), cam.w2s(*snap.sinker), 1)
         # ウキ
@@ -461,7 +487,7 @@ class UnderwaterView:
         fb = np.array(snap.float_bottom)
         pygame.draw.line(surf, LINE_COLOR, cam.w2s(*fb), cam.w2s(*sk), 1)
         # 道糸（竿側）は上側のウキゴムから
-        pts = sag_points(snap.float_line_point, snap.rod_tip, world.main_line.rest_length, n=40)
+        pts = main_line_points(snap.rod_tip, snap.float_line_point, world.main_line.rest_length, n=80)
         pygame.draw.lines(surf, LINE_COLOR, False, [cam.w2s(*p) for p in pts], 1)
         pygame.draw.line(surf, (240, 90, 60), cam.w2s(*fb), cam.w2s(*snap.float_top), 2)
         for b in snap.baits:

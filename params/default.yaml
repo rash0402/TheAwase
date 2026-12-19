@@ -163,6 +163,9 @@ behavior:
   retreat_speed: {value: 0.1, unit: m/s, status: placeholder}
   retreat_time: {value: 0.5, unit: s, status: placeholder}
   cooldown_time: {value: 2.0, unit: s, status: placeholder}
+  max_pitch_cruise: {value: 0.25, unit: rad, status: placeholder}
+  max_pitch_feed: {value: 0.5, unit: rad, status: placeholder}
+  max_pitch_flee: {value: 0.7, unit: rad, status: placeholder}
 
 scent:
   diffusivity: {value: 0.0002, unit: m^2/s, status: placeholder}

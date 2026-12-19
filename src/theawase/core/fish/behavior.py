@@ -78,10 +78,23 @@ class HoldStyle(enum.Enum):
     KESHIKOMI = "消し込み"
 
 
-def _heading_to(v: np.ndarray, fallback: float) -> float:
-    if math.hypot(v[0], v[1]) < 1e-6:
-        return fallback
-    return math.atan2(v[1], v[0])
+def limit_pitch(psi: float, facing: float, max_pitch: float) -> float:
+    """向き（facing=+1 右 / -1 左）を保ったまま、体軸の仰角を ±max_pitch に制限した角度を返す。
+
+    2D 鉛直面の体軸角 psi は「左右の向き」と「仰角」を兼ねるので、psi を自由に回すと
+    向きを変えるたびに体が縦を通り、くるっと回転して見える。ここで仰角だけを取り出して制限する。
+    """
+    pitch = math.atan2(math.sin(psi), facing * math.cos(psi))
+    pitch = min(max(pitch, -max_pitch), max_pitch)
+    return math.atan2(math.sin(pitch), facing * math.cos(pitch))
+
+
+def pitch_toward(v: np.ndarray, facing: float, max_pitch: float, fallback_pitch: float = 0.0) -> float:
+    """速度 v に沿った仰角（後ずさりでも頭は前を向いたまま）を、向きを保って制限した体軸角。"""
+    sp = math.hypot(v[0], v[1])
+    pitch = math.atan2(v[1], abs(v[0]) + 0.02) if sp > 1e-4 else fallback_pitch
+    pitch = min(max(pitch, -max_pitch), max_pitch)
+    return math.atan2(math.sin(pitch), facing * math.cos(pitch))
 
 
 class HeraBrain:
@@ -122,13 +135,21 @@ class HeraBrain:
         p = self.p
         self.timer += dt
         self.cooldown = max(0.0, self.cooldown - dt)
-        hold_pos = obs.pos.copy()
         psi = obs.psi
+        facing = 1.0 if math.cos(psi) >= 0.0 else -1.0
+        level = limit_pitch(psi, facing, p.max_pitch_cruise)
 
         if obs.hooked and self.state is not HeraState.FLEE:
             self._goto(HeraState.FLEE)
 
         st = self.state
+        if st is HeraState.FLEE:
+            # FLEE: 掛かった魚は頭を下げて前へ突っ込む（ファイトは扱わない）。
+            # 2D 鉛直面で反転させると体が縦を通るので、向きは保つ
+            dive = math.atan2(math.sin(-p.max_pitch_flee), facing * math.cos(p.max_pitch_flee))
+            v = np.array([math.cos(dive), math.sin(dive)]) * 0.5
+            return FishCommand(v, dive)
+
         if st is HeraState.CRUISE:
             to_home = obs.home - obs.pos
             v = np.clip(to_home * 0.5, -0.03, 0.03)
@@ -138,17 +159,19 @@ class HeraBrain:
                 and obs.scent > p.scent_threshold * (1.0 + p.caution) / max(p.hunger, 0.05)
             ):
                 self._goto(HeraState.APPROACH)
-            return FishCommand(v, _heading_to(v, psi) if np.hypot(*v) > 0.01 else psi)
+            return FishCommand(v, pitch_toward(v, facing, p.max_pitch_cruise))
 
         if obs.target is None:
             self._goto(HeraState.CRUISE)
-            return FishCommand(np.zeros(2), psi)
+            return FishCommand(np.zeros(2), level)
 
         to_bait = obs.target - obs.mouth
         dist = float(np.hypot(*to_bait))
         dir_b = to_bait / dist if dist > 1e-9 else np.array([math.cos(psi), math.sin(psi)])
-        face = math.atan2(dir_b[1], dir_b[0])
-        station = obs.target - dir_b * p.inspect_distance  # 口をここに置く
+        # エサへ頭を向けるが、向きは保ち仰角は制限する。エサは体軸の正面に来るように寄る
+        face = limit_pitch(math.atan2(dir_b[1], dir_b[0]), facing, p.max_pitch_feed)
+        e_face = np.array([math.cos(face), math.sin(face)])
+        station = obs.target - e_face * p.inspect_distance  # 口をここに置く
 
         if st is HeraState.APPROACH:
             err = station - obs.mouth
@@ -163,7 +186,7 @@ class HeraBrain:
         if st is HeraState.INSPECT:
             w = 2.0 * math.pi / p.inspect_sway_period
             sway = p.inspect_sway_amplitude * math.sin(w * self.timer + self.sway_phase)
-            normal = np.array([-dir_b[1], dir_b[0]])
+            normal = np.array([-e_face[1], e_face[0]])
             target = station + sway * normal
             v = (target - obs.mouth) * 4.0
             if self.timer >= self.duration and not obs.suction_busy:
@@ -172,7 +195,9 @@ class HeraBrain:
             return FishCommand(v, face)
 
         if st is HeraState.STRIKE:
-            cmd = FishCommand(dir_b * p.strike_speed, face)
+            # 口裂の正面から寄る（体軸方向＋横ずれの補正）
+            lateral = to_bait - (to_bait @ e_face) * e_face
+            cmd = FishCommand(e_face * p.strike_speed + lateral * 4.0, face)
             if not self.strike_started:
                 # 吸い込み範囲（口径の 1〜2 倍）まで寄ってから吸い込む
                 if dist <= p.strike_distance or self.timer > 1.0:
@@ -186,7 +211,7 @@ class HeraBrain:
                 w = np.asarray(p.hold_style_weights, dtype=float)
                 self.style = list(HoldStyle)[int(self.rng.choice(3, p=w / w.sum()))]
                 self.spit_decided_at = None
-                return FishCommand(np.zeros(2), psi)
+                return FishCommand(np.zeros(2), limit_pitch(psi, facing, p.max_pitch_feed))
             if not obs.holding and not obs.suction_busy and self.timer > 0.02:
                 self.short_retreat = True
                 self._goto(HeraState.RETREAT, 0.2)
@@ -195,16 +220,17 @@ class HeraBrain:
         if st is HeraState.HOLD:
             if not obs.holding:  # すっぽ抜けなどで口から外れた
                 self._goto(HeraState.RETREAT, p.retreat_time)
-                return FishCommand(np.zeros(2), psi)
+                return FishCommand(np.zeros(2), level)
+            hold_psi = limit_pitch(psi, facing, p.max_pitch_feed)
             if self.style is HoldStyle.TSUN:
                 v = np.array([0.0, -p.hold_down_speed])
-                psi_des = psi
+                psi_des = hold_psi
             elif self.style is HoldStyle.KUIAGE:
                 v = np.array([0.0, p.hold_up_speed])
-                psi_des = psi
+                psi_des = hold_psi
             else:
                 v = np.array([math.cos(psi), 0.0]) * 0.3 * p.hold_dive_speed + np.array([0.0, -p.hold_dive_speed])
-                psi_des = psi - 0.6
+                psi_des = math.atan2(math.sin(-p.max_pitch_feed), facing * math.cos(p.max_pitch_feed))  # 頭を下げて潜る
             h = self.hold
             if self.spit_decided_at is None:
                 rate = h.lambda_0 + h.beta_T * max(0.0, obs.held_tension - h.tension_detect)
@@ -218,8 +244,8 @@ class HeraBrain:
         if st is HeraState.SPIT:
             if not obs.holding:
                 self._goto(HeraState.RETREAT, p.retreat_time)
-                return FishCommand(-dir_b * p.retreat_speed, psi)
-            return FishCommand(np.zeros(2), psi, spit=not obs.suction_busy)
+                return FishCommand(-dir_b * p.retreat_speed, level)
+            return FishCommand(np.zeros(2), limit_pitch(psi, facing, p.max_pitch_feed), spit=not obs.suction_busy)
 
         if st is HeraState.RETREAT:
             v = -dir_b * p.retreat_speed
@@ -230,8 +256,4 @@ class HeraBrain:
                 else:
                     self.cooldown = p.cooldown_time
                     self._goto(HeraState.CRUISE)
-            return FishCommand(v, psi)
-
-        # FLEE: 掛かった魚は反転して逃げる（ファイトは扱わない）
-        v = np.array([math.cos(psi), math.sin(psi)]) * 0.5
-        return FishCommand(v, face + math.pi)
+            return FishCommand(v, level)

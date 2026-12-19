@@ -262,6 +262,11 @@ class BehaviorParams:
     retreat_speed: float = P(0.10, "m/s", status="placeholder")
     retreat_time: float = P(0.5, "s", status="placeholder")
     cooldown_time: float = P(2.0, "s", status="placeholder")
+    # 姿勢: ヘラブナは水平に近い姿勢を保ち、エサに寄る・吸い込むときもゆるやかに頭を下げる程度。
+    # 2D 鉛直面では向き（左右）を変えると体が縦を通ってしまうので、向きは保ち、仰角（ピッチ）だけを制限する
+    max_pitch_cruise: float = P(0.25, "rad", status="placeholder")  # 回遊・離脱時のピッチ上限（約 14°）
+    max_pitch_feed: float = P(0.5, "rad", status="placeholder")  # 接近・品定め・吸い込み・保持時のピッチ上限（約 29°）
+    max_pitch_flee: float = P(0.7, "rad", status="placeholder")  # 掛かって潜るときのピッチ上限（約 40°）
 
 
 @dataclass(frozen=True)
