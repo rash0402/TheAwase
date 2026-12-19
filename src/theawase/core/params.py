@@ -267,6 +267,11 @@ class BehaviorParams:
     max_pitch_cruise: float = P(0.25, "rad", status="placeholder")  # 回遊・離脱時のピッチ上限（約 14°）
     max_pitch_feed: float = P(0.5, "rad", status="placeholder")  # 接近・品定め・吸い込み・保持時のピッチ上限（約 29°）
     max_pitch_flee: float = P(0.7, "rad", status="placeholder")  # 掛かって潜るときのピッチ上限（約 40°）
+    # 食い上げ: エサを咥えて持ち上げた後、反転して頭を下げて引き込む（消し込み）。実釣ではこの引き込みでの合わせが掛かりやすい
+    kuiage_rise_time: float = P(0.35, "s", status="placeholder")  # 食い上げ（上昇）の継続時間の平均（指数分布、文書 v0.2 §4.4）
+    p_rise_then_dive: float = P(0.5, "-", status="placeholder")  # 上昇の後に潜行（引き込み）へ移る確率 p_rd（文書 v0.2 §4.4）
+    # 吐き出しがうまくいかないとき（ハリが口唇に掛かっている等）は首を振って外す
+    spit_timeout: float = P(0.5, "s", status="placeholder")
 
 
 @dataclass(frozen=True)

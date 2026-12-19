@@ -345,6 +345,14 @@ class World:
             if cmd.spit and f.held is not None and not f.hooked:
                 if f.suction.expel():
                     self._emit("expel_start", fish=f.name, bait=f.held.name)
+            if cmd.shake and f.held is not None and not f.hooked:
+                # 首振り: 口の中のエサ（またはハリ）を口裂の外へ出す。エサは付いたまま
+                b = f.held
+                self._emit("expelled", fish=f.name, bait=b.name, phase=f.mouth_state.phase.value if f.mouth_state else None,
+                           contact=None, gape=f.suction.gape(), peak_tension=f.mouth_state.peak_tension if f.mouth_state else 0.0,
+                           reason="shake")
+                m = f.body.mouth()
+                self._release(f, m + f.body.axis() * (0.5 * b.size + 1e-3), f.body.point_velocity(m), strip_bait=False)
 
         # 2) 口の運動
         for f in self.fish:

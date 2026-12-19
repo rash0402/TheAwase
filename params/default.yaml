@@ -166,6 +166,9 @@ behavior:
   max_pitch_cruise: {value: 0.25, unit: rad, status: placeholder}
   max_pitch_feed: {value: 0.5, unit: rad, status: placeholder}
   max_pitch_flee: {value: 0.7, unit: rad, status: placeholder}
+  kuiage_rise_time: {value: 0.35, unit: s, status: placeholder}
+  p_rise_then_dive: {value: 0.5, unit: '-', status: placeholder}
+  spit_timeout: {value: 0.5, unit: s, status: placeholder}
 
 scent:
   diffusivity: {value: 0.0002, unit: m^2/s, status: placeholder}

@@ -36,6 +36,7 @@ class FishCommand:
     psi_des: float
     strike: bool = False
     spit: bool = False
+    shake: bool = False  # 首振りで口の中のエサ・ハリを外す（吐き出しが一定時間うまくいかないとき）
 
 
 @dataclass
@@ -108,6 +109,7 @@ class HeraBrain:
         self.duration = 0.0
         self.cooldown = 0.0
         self.style = HoldStyle.TSUN
+        self.rise_time = 0.0
         self.feel_timer = 0.0
         self.sway_phase = float(rng.uniform(0.0, 2.0 * math.pi))
         self.short_retreat = False
@@ -210,6 +212,7 @@ class HeraBrain:
                 self._goto(HeraState.HOLD, float(self.rng.lognormal(math.log(h.T_hold_median), h.T_hold_logsigma)))
                 w = np.asarray(p.hold_style_weights, dtype=float)
                 self.style = list(HoldStyle)[int(self.rng.choice(3, p=w / w.sum()))]
+                self.rise_time = float(self.rng.exponential(p.kuiage_rise_time))
                 self.spit_decided_at = None
                 return FishCommand(np.zeros(2), limit_pitch(psi, facing, p.max_pitch_feed))
             if not obs.holding and not obs.suction_busy and self.timer > 0.02:
@@ -225,8 +228,16 @@ class HeraBrain:
             if self.style is HoldStyle.TSUN:
                 v = np.array([0.0, -p.hold_down_speed])
                 psi_des = hold_psi
-            elif self.style is HoldStyle.KUIAGE:
+            elif self.style is HoldStyle.KUIAGE and self.timer < self.rise_time:
                 v = np.array([0.0, p.hold_up_speed])
+                psi_des = hold_psi
+            elif self.style is HoldStyle.KUIAGE:
+                # 上昇の後、確率 p_rd で反転して頭を下げて引き込む（食い上げ → 引き込み）。そうでなければその場で保持
+                if self.rng.random() < p.p_rise_then_dive:
+                    self.style = HoldStyle.KESHIKOMI
+                else:
+                    self.style = HoldStyle.TSUN
+                v = np.zeros(2)
                 psi_des = hold_psi
             else:
                 v = np.array([math.cos(psi), 0.0]) * 0.3 * p.hold_dive_speed + np.array([0.0, -p.hold_dive_speed])
@@ -245,6 +256,10 @@ class HeraBrain:
             if not obs.holding:
                 self._goto(HeraState.RETREAT, p.retreat_time)
                 return FishCommand(-dir_b * p.retreat_speed, level)
+            if self.timer >= p.spit_timeout:
+                # 何度吐き出しても外れない（ハリが口唇に掛かっている等）: 首を振って外し、離れる
+                self._goto(HeraState.RETREAT, p.retreat_time)
+                return FishCommand(-dir_b * p.retreat_speed, level, shake=True)
             return FishCommand(np.zeros(2), limit_pitch(psi, facing, p.max_pitch_feed), spit=not obs.suction_busy)
 
         if st is HeraState.RETREAT:
