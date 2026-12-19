@@ -15,6 +15,11 @@
     STRIKE ─(吸い込み完了: 捕捉)→ HOLD ─(ハザード or 上限時間 → 反応遅れ)→ SPIT → RETREAT → CRUISE
     STRIKE ─(捕捉失敗)→ RETREAT(短) → INSPECT（再吸い込み＝アタリ返しの素地）
     捕捉中にフッキング → FLEE
+    INSPECT 中はバラケ粒子の小吸引（サワリ）をポアソン過程で起こす。小吸引でエサが口に入れば HOLD へ
+    HOLD の事後動作 m ∈ {stay, rise, dive, back} は活性と底釣りかどうかの softmax で選ぶ（文書 v0.2 §4.4）
+    HOLD 中はハザードで飲み込み（swallow）。SPIT の後は確率で短く離れて再び INSPECT（再吸い込み）
+    空振り等で alarm() → 警戒心が上がり離脱（ウワズリ。泳層の浮きは World が持ち越す）
+    水温は活性 a と行動の速さだけに効く（feeding_temp_min 未満では寄らない）
 時間などの確率的なばらつきは、ワールドのシードから作った乱数生成器で再現可能にしている。
 """
 
@@ -37,6 +42,8 @@ class FishCommand:
     strike: bool = False
     spit: bool = False
     shake: bool = False  # 首振りで口の中のエサ・ハリを外す（吐き出しが一定時間うまくいかないとき）
+    strike_scale: float = 1.0  # 吸い込みの強さ（1 = 本吸い込み、<1 = バラケ粒子の小吸引）
+    swallow: bool = False  # 飲み込み（口内のエサとハリを口腔の奥へ運ぶ）
 
 
 @dataclass
@@ -74,9 +81,32 @@ class HeraState(enum.Enum):
 
 
 class HoldStyle(enum.Enum):
-    TSUN = "ツン"
-    KUIAGE = "食い上げ"
-    KESHIKOMI = "消し込み"
+    """取り込み後の事後動作 m（文書 v0.2 §4.4）。アタリの型ではなく魚体の目標速度の選び方。"""
+
+    TSUN = "その場（stay）"  # その場で保持し、わずかに沈む
+    KUIAGE = "上昇（rise）"  # 咥えて浮く（食い上げ）
+    KESHIKOMI = "潜行（dive）"  # 頭を下げて潜る（消し込み）
+    BACK = "後退（back）"  # 咥えて後ずさり
+
+
+MOTIONS = (HoldStyle.TSUN, HoldStyle.KUIAGE, HoldStyle.KESHIKOMI, HoldStyle.BACK)
+
+
+def motion_probabilities(prior, activity: float, bottom: bool, k_a: float, k_b: float, a_mean: float) -> np.ndarray:
+    """P(m | a, I_b) = p0(m) exp(ℓ_m) / Σ p0 exp(ℓ)、ℓ_m = k_a(a − ā)[m∈{rise,dive}] + k_b I_b [m=rise]。"""
+    p0 = np.asarray(prior, dtype=float)
+    ell = np.zeros(4)
+    ell[1] += k_a * (activity - a_mean)
+    ell[2] += k_a * (activity - a_mean)
+    if bottom:
+        ell[1] += k_b
+    w = p0 * np.exp(ell - ell.max())
+    return w / w.sum()
+
+
+def temperature_factor(water_temp: float, q10: float, t_ref: float) -> float:
+    """行動の速さ・頻度の温度係数 Q10^((T − T_ref)/10)。極端な値は [0.2, 2] に制限する。"""
+    return float(min(max(q10 ** ((water_temp - t_ref) / 10.0), 0.2), 2.0))
 
 
 def limit_pitch(psi: float, facing: float, max_pitch: float) -> float:
@@ -99,8 +129,16 @@ def pitch_toward(v: np.ndarray, facing: float, max_pitch: float, fallback_pitch:
 
 
 class HeraBrain:
-    def __init__(self, p: BehaviorParams, hold: HoldParams, rng: np.random.Generator):
+    def __init__(self, p: BehaviorParams, hold: HoldParams, rng: np.random.Generator,
+                 water_temp: float = 20.0, caution_extra: float = 0.0):
         self.p = p
+        self.water_temp = water_temp
+        self.temp_factor = temperature_factor(water_temp, p.activity_q10, p.activity_temp_ref)
+        self.feeding = water_temp >= p.feeding_temp_min
+        self.caution_extra = caution_extra  # 前の投からの持ち越し（ウワズリ）
+        self.alarms = 0  # この投で驚いた回数
+        self.nibble_target: np.ndarray | None = None
+        self.nibble_timer = 0.0
         self.hold = hold
         self.spit_decided_at: float | None = None
         self.rng = rng
@@ -114,6 +152,7 @@ class HeraBrain:
         self.sway_phase = float(rng.uniform(0.0, 2.0 * math.pi))
         self.short_retreat = False
         self.strike_started = False
+        self.swallowed = False
 
     @property
     def state_name(self) -> str:
@@ -124,10 +163,46 @@ class HeraBrain:
         self.timer = 0.0
         self.duration = duration
 
+    # -- 活性・警戒 --------------------------------------------------------------
+    @property
+    def caution(self) -> float:
+        return min(self.p.caution + self.caution_extra, 1.0)
+
+    @property
+    def activity(self) -> float:
+        """活性 a ∈ [0, 1] = 空腹度 × 水温係数（文書 v0.2 §4.4 の a）。"""
+        return min(max(self.p.hunger * self.temp_factor, 0.0), 1.0)
+
+    def _speed(self, v: float) -> float:
+        """行動の速さを水温でスケールする（寒いと動きが小さい: 冬の「ムズッ」「カチッ」）。"""
+        return v * min(max(self.temp_factor, 0.3), 1.5)
+
+    def alarm(self) -> None:
+        """空振り・すっぽ抜け・目の前でエサが跳ねた: 警戒心を上げ、離れる（ウワズリの素地）。"""
+        self.alarms += 1
+        self.caution_extra = min(self.caution_extra + self.p.miss_caution_gain, 1.0)
+        if self.state in (HeraState.APPROACH, HeraState.INSPECT, HeraState.STRIKE, HeraState.RETREAT):
+            self.short_retreat = False
+            self.nibble_target = None
+            self._goto(HeraState.RETREAT, self.p.retreat_time)
+
     def _inspect_time(self) -> float:
         p = self.p
-        mean = p.inspect_time_mean * (1.0 + 2.0 * p.caution) / max(p.hunger, 0.05)
+        mean = p.inspect_time_mean * (1.0 + 2.0 * self.caution) / max(self.activity, 0.05)
         return float(self.rng.exponential(mean)) + 0.2
+
+    def _begin_hold(self, psi: float, facing: float) -> FishCommand:
+        """取り込み成功: 保持時間の上限と事後動作 m を決める。"""
+        p, h = self.p, self.hold
+        self._goto(HeraState.HOLD, float(self.rng.lognormal(math.log(h.T_hold_median), h.T_hold_logsigma)))
+        probs = motion_probabilities(p.hold_motion_prior, self.activity, p.bottom_fishing,
+                                     p.motion_k_activity, p.motion_k_bottom, p.activity_mean)
+        self.style = MOTIONS[int(self.rng.choice(4, p=probs))]
+        self.rise_time = float(self.rng.exponential(p.kuiage_rise_time))
+        self.spit_decided_at = None
+        self.nibble_target = None
+        self.swallowed = False
+        return FishCommand(np.zeros(2), limit_pitch(psi, facing, p.max_pitch_feed))
 
     def force_state(self, state: HeraState, duration: float = 0.0) -> None:
         """テスト・シナリオ用に状態を強制する。"""
@@ -157,8 +232,9 @@ class HeraBrain:
             v = np.clip(to_home * 0.5, -0.03, 0.03)
             if (
                 obs.target is not None
+                and self.feeding
                 and self.cooldown <= 0.0
-                and obs.scent > p.scent_threshold * (1.0 + p.caution) / max(p.hunger, 0.05)
+                and obs.scent > p.scent_threshold * (1.0 + self.caution) / max(self.activity, 0.05)
             ):
                 self._goto(HeraState.APPROACH)
             return FishCommand(v, pitch_toward(v, facing, p.max_pitch_cruise))
@@ -179,22 +255,43 @@ class HeraBrain:
             err = station - obs.mouth
             v = err * 2.0
             sp = float(np.hypot(*v))
-            if sp > p.approach_speed:
-                v *= p.approach_speed / sp
+            v_max = self._speed(p.approach_speed)
+            if sp > v_max:
+                v *= v_max / sp
             if float(np.hypot(*err)) < 0.01:
                 self._goto(HeraState.INSPECT, self._inspect_time())
             return FishCommand(v, face)
 
         if st is HeraState.INSPECT:
+            if obs.holding:  # 小吸引でエサごと口に入った（サワリからそのまま食う）
+                return self._begin_hold(psi, facing)
             w = 2.0 * math.pi / p.inspect_sway_period
             sway = p.inspect_sway_amplitude * math.sin(w * self.timer + self.sway_phase)
             normal = np.array([-e_face[1], e_face[0]])
             target = station + sway * normal
+            strike_now = False
+            if self.nibble_target is None and not obs.suction_busy and p.nibble_rate > 0.0:
+                # バラケ・溶けた粒子を小さく吸う（ポアソン過程）。狙う粒子はエサの手前側の周囲
+                if self.rng.random() < 1.0 - math.exp(-p.nibble_rate * self.activity * dt):
+                    ang = float(self.rng.uniform(-0.5 * math.pi, 0.5 * math.pi))
+                    d_out = -e_face * math.cos(ang) + normal * math.sin(ang)
+                    self.nibble_target = obs.target + p.nibble_reach * d_out
+                    self.nibble_timer = 0.0
+            if self.nibble_target is not None:
+                self.nibble_timer += dt
+                target = self.nibble_target - e_face * (0.5 * p.strike_distance)
+                if float(np.hypot(*(target - obs.mouth))) < 0.003 or self.nibble_timer > 0.6:
+                    strike_now = not obs.suction_busy
+                    self.nibble_target = None
             v = (target - obs.mouth) * 4.0
-            if self.timer >= self.duration and not obs.suction_busy:
+            if self.timer >= self.duration and not obs.suction_busy and not strike_now:
                 self._goto(HeraState.STRIKE)
                 self.strike_started = False
-            return FishCommand(v, face)
+                self.nibble_target = None
+            cmd = FishCommand(v, face)
+            if strike_now:
+                cmd.strike, cmd.strike_scale = True, p.nibble_intensity
+            return cmd
 
         if st is HeraState.STRIKE:
             # 口裂の正面から寄る（体軸方向＋横ずれの補正）
@@ -208,13 +305,7 @@ class HeraBrain:
                     self.timer = 0.0
                 return cmd
             if obs.holding and not obs.suction_busy:
-                h = self.hold
-                self._goto(HeraState.HOLD, float(self.rng.lognormal(math.log(h.T_hold_median), h.T_hold_logsigma)))
-                w = np.asarray(p.hold_style_weights, dtype=float)
-                self.style = list(HoldStyle)[int(self.rng.choice(3, p=w / w.sum()))]
-                self.rise_time = float(self.rng.exponential(p.kuiage_rise_time))
-                self.spit_decided_at = None
-                return FishCommand(np.zeros(2), limit_pitch(psi, facing, p.max_pitch_feed))
+                return self._begin_hold(psi, facing)
             if not obs.holding and not obs.suction_busy and self.timer > 0.02:
                 self.short_retreat = True
                 self._goto(HeraState.RETREAT, 0.2)
@@ -226,10 +317,13 @@ class HeraBrain:
                 return FishCommand(np.zeros(2), level)
             hold_psi = limit_pitch(psi, facing, p.max_pitch_feed)
             if self.style is HoldStyle.TSUN:
-                v = np.array([0.0, -p.hold_down_speed])
+                v = np.array([0.0, -self._speed(p.hold_down_speed)])
+                psi_des = hold_psi
+            elif self.style is HoldStyle.BACK:
+                v = np.array([-facing * self._speed(p.hold_back_speed), 0.0])
                 psi_des = hold_psi
             elif self.style is HoldStyle.KUIAGE and self.timer < self.rise_time:
-                v = np.array([0.0, p.hold_up_speed])
+                v = np.array([0.0, self._speed(p.hold_up_speed)])
                 psi_des = hold_psi
             elif self.style is HoldStyle.KUIAGE:
                 # 上昇の後、確率 p_rd で反転して頭を下げて引き込む（食い上げ → 引き込み）。そうでなければその場で保持
@@ -240,9 +334,14 @@ class HeraBrain:
                 v = np.zeros(2)
                 psi_des = hold_psi
             else:
-                v = np.array([math.cos(psi), 0.0]) * 0.3 * p.hold_dive_speed + np.array([0.0, -p.hold_dive_speed])
+                vd = self._speed(p.hold_dive_speed)
+                v = np.array([math.cos(psi), 0.0]) * 0.3 * vd + np.array([0.0, -vd])
                 psi_des = math.atan2(math.sin(-p.max_pitch_feed), facing * math.cos(p.max_pitch_feed))  # 頭を下げて潜る
             h = self.hold
+            swallow = (not self.swallowed and p.swallow_rate > 0.0
+                       and self.rng.random() < 1.0 - math.exp(-p.swallow_rate * self.activity * dt))
+            if swallow:
+                self.swallowed = True
             if self.spit_decided_at is None:
                 rate = h.lambda_0 + h.beta_T * max(0.0, obs.held_tension - h.tension_detect)
                 if self.timer >= self.duration or (rate > 0.0 and self.rng.random() < 1.0 - math.exp(-rate * dt)):
@@ -250,11 +349,16 @@ class HeraBrain:
             elif self.timer - self.spit_decided_at >= h.reaction_latency:
                 self._goto(HeraState.SPIT)
                 return FishCommand(v, psi_des, spit=True)
-            return FishCommand(v, psi_des)
+            return FishCommand(v, psi_des, swallow=swallow)
 
         if st is HeraState.SPIT:
             if not obs.holding:
-                self._goto(HeraState.RETREAT, p.retreat_time)
+                # 吐いた後、同じエサをまた咥えに来ることがある（繰り返しのカラツン・アタリ返しの素地）
+                if self.rng.random() < p.regrasp_prob * self.activity:
+                    self.short_retreat = True
+                    self._goto(HeraState.RETREAT, 0.25)
+                else:
+                    self._goto(HeraState.RETREAT, p.retreat_time)
                 return FishCommand(-dir_b * p.retreat_speed, level)
             if self.timer >= p.spit_timeout:
                 # 何度吐き出しても外れない（ハリが口唇に掛かっている等）: 首を振って外し、離れる
@@ -263,6 +367,9 @@ class HeraBrain:
             return FishCommand(np.zeros(2), limit_pitch(psi, facing, p.max_pitch_feed), spit=not obs.suction_busy)
 
         if st is HeraState.RETREAT:
+            if obs.holding:  # 離れる途中で口にエサがある（驚いた直後の取り込みなど）: 吐き出す
+                self._goto(HeraState.SPIT)
+                return FishCommand(np.zeros(2), level, spit=not obs.suction_busy)
             v = -dir_b * p.retreat_speed
             if self.timer >= self.duration:
                 if self.short_retreat:

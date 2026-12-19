@@ -15,7 +15,7 @@ v0.2.0 で旧 Pygame 版を破棄し、描画から分離した**物理コア**�
 - 確率的な要素は行動層（吸い込みの時刻・保持時間・ハリのロール角など）に限り、乱数はシードから生成。
 
 設計資料: 数理モデル文書 `hooking_model.md` v0.1（プロジェクト共有フォルダ `model/`）、
-そのパラメータ `params/hooking_params_v0.1.json`。旧版資料は `docs/legacy/`（GDD・アタリ分類など）。
+そのパラメータ `params/hooking_params_v0.1.json`。旧版資料は `docs/legacy/`（GDD・アタリ分類など）。採餌行動の調査と出典は `docs/research/hera_feeding.md`。
 
 ## ビルド・実行
 
@@ -43,7 +43,7 @@ theawase-sim --seconds 30   # ヘッドレス実行
 
 - **パラメータの集中管理**: 物理定数はすべて `core/params.py` の dataclass に置き、`params/default.yaml` を再生成して同期する
   （`save_params(CoreParams(), "params/default.yaml", header=...)`）。テスト `test_default_yaml_matches_code_defaults` が不一致を検出する。
-- 新しいパラメータには単位と区分（lit / derived / placeholder / standard / inherited / ext）を `P(...)` で付ける。
+- 新しいパラメータには単位と区分（lit / derived / empirical / placeholder / standard / inherited / ext）を `P(...)` で付ける。
 - **座標系**: x 水平（釣り人から沖へ正）、y 鉛直上向き正、y=0 が水面。2D 鉛直面。
 - **単位系**: SI（m, kg, s, N, Pa）、角度は rad。
 - **安全ガード**: 加速度・角加速度の上限で発散を防ぎ、上限に当たった回数を `World.guard_trips` に記録する（0 が正常）。

@@ -1,6 +1,6 @@
 # TheAwase 物理コアの既定パラメータ（SI 単位: m, kg, s, N, Pa、角度は rad）
 # グループとキーは数理モデル文書 hooking_model.md §10 / hooking_params.json と対応。
-# status: lit=文献値, derived=文献から導出, placeholder=仮置き（要同定）, standard=標準値, inherited=旧版継承, ext=本実装の拡張項目
+# status: lit=文献値, derived=文献から導出, empirical=釣り人の経験則, placeholder=仮置き（要同定）, standard=標準値, inherited=旧版継承, ext=本実装の拡張項目
 # 値だけを書いてもよい（例: U_max: 1.2）。unit を書いた場合は読み込み時に単位を検査する。
 # 一部だけを書いたファイルを load_params("params/default.yaml", "my.yaml") のように重ねられる。
 
@@ -9,6 +9,7 @@ env:
   nu_w: {value: 1.0e-06, unit: m^2/s, status: standard}
   g: {value: 9.81, unit: m/s^2, status: standard}
   surface_tension: {value: 0.072, unit: N/m, status: standard}
+  water_temp: {value: 18.0, unit: degC, status: ext}
 
 fish:
   length: {value: 0.35, unit: m, status: placeholder}
@@ -156,7 +157,12 @@ behavior:
   inspect_sway_period: {value: 1.6, unit: s, status: placeholder}
   strike_distance: {value: 0.008, unit: m, status: placeholder}
   strike_speed: {value: 0.05, unit: m/s, status: placeholder}
-  hold_style_weights: {value: [0.6, 0.2, 0.2], unit: '-', status: placeholder}
+  hold_motion_prior: {value: [0.55, 0.2, 0.15, 0.1], unit: '-', status: placeholder}
+  motion_k_activity: {value: 2.0, unit: '-', status: placeholder}
+  motion_k_bottom: {value: 1.0, unit: '-', status: placeholder}
+  activity_mean: {value: 0.5, unit: '-', status: placeholder}
+  bottom_fishing: {value: false, unit: '-', status: ext}
+  hold_back_speed: {value: 0.03, unit: m/s, status: placeholder}
   hold_down_speed: {value: 0.03, unit: m/s, status: placeholder}
   hold_up_speed: {value: 0.04, unit: m/s, status: placeholder}
   hold_dive_speed: {value: 0.15, unit: m/s, status: placeholder}
@@ -169,6 +175,19 @@ behavior:
   kuiage_rise_time: {value: 0.35, unit: s, status: placeholder}
   p_rise_then_dive: {value: 0.5, unit: '-', status: placeholder}
   spit_timeout: {value: 0.5, unit: s, status: placeholder}
+  activity_q10: {value: 2.0, unit: '-', status: placeholder}
+  activity_temp_ref: {value: 20.0, unit: degC, status: placeholder}
+  feeding_temp_min: {value: 4.0, unit: degC, status: empirical}
+  nibble_rate: {value: 1.2, unit: 1/s, status: placeholder}
+  nibble_intensity: {value: 0.5, unit: '-', status: placeholder}
+  nibble_reach: {value: 0.01, unit: m, status: placeholder}
+  swallow_rate: {value: 0.4, unit: 1/s, status: placeholder}
+  regrasp_prob: {value: 0.6, unit: '-', status: placeholder}
+  miss_caution_gain: {value: 0.15, unit: '-', status: placeholder}
+  miss_rise: {value: 0.05, unit: m, status: placeholder}
+  spook_speed: {value: 0.3, unit: m/s, status: placeholder}
+  spook_radius: {value: 0.15, unit: m, status: placeholder}
+  mood_recovery: {value: 0.3, unit: '-', status: placeholder}
 
 scent:
   diffusivity: {value: 0.0002, unit: m^2/s, status: placeholder}

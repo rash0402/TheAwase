@@ -34,9 +34,21 @@ from theawase.core.tackle import BaitHook, BaitState, Sinker
 
 
 @dataclass
+class FishMood:
+    """投をまたいで持ち越す魚の状態（ウワズリ）。caution_extra は警戒心の上乗せ、rise は泳層の浮き [m]。"""
+
+    caution_extra: float = 0.0
+    rise: float = 0.0
+
+    def recovered(self, fraction: float) -> "FishMood":
+        k = 1.0 - min(max(fraction, 0.0), 1.0)
+        return FishMood(self.caution_extra * k, self.rise * k)
+
+
+@dataclass
 class Event:
     t: float
-    kind: str  # capture / lip_block / expelled / slipped / shallow / hooked / foul / tippet_break / line_break / bait_dropped / hook_free
+    kind: str  # capture / lip_block / expelled / slipped / shallow / hooked / foul / tippet_break / line_break / bait_dropped / hook_free / nibble / swallowed / alarm
     detail: dict = field(default_factory=dict)
 
 
@@ -118,6 +130,7 @@ class World:
         with_fish: bool = True,
         brain_factory: Callable[[Fish, np.random.Generator], object] | None = None,
         mouth_factory: Callable[[CoreParams], MouthModel] | None = None,
+        mood: FishMood | None = None,
     ):
         """start: "hanging"（ハリスが張って静止）/ "cast"（エサがオモリ脇にあり、なじみが進む）"""
         self.params = p = params or CoreParams()
@@ -187,14 +200,17 @@ class World:
         self.fish: list[Fish] = []
         self._fish_attach: dict[str, np.ndarray] = {}
         self._s1_prev: dict[tuple[str, str], float] = {}
+        self.mood_in = mood or FishMood()
+        self._spook_until: dict[str, float] = {}
         if with_fish:
             lower = self.baits[1]
             for i in range(p.fish.count):
                 child = np.random.default_rng(self.rng.integers(2**63))
                 fish = Fish(f"fish{i}", p)
-                fish.brain = brain_factory(fish, child) if brain_factory else HeraBrain(p.behavior, p.hold, child)
+                fish.brain = brain_factory(fish, child) if brain_factory else HeraBrain(
+                    p.behavior, p.hold, child, water_temp=p.env.water_temp, caution_extra=self.mood_in.caution_extra)
                 fish.rng = child
-                fish.home = lower.pos + np.array(p.fish.home_offset) + np.array([0.0, -0.05 * i])
+                fish.home = lower.pos + np.array(p.fish.home_offset) + np.array([0.0, -0.05 * i + self.mood_in.rise])
                 fish.body.pos = fish.home.copy()
                 to_bait = lower.pos - fish.home
                 fish.body.psi = math.atan2(to_bait[1], to_bait[0])
@@ -263,6 +279,26 @@ class World:
         f.mouth_state = None
         f.suction.set_holding(False)
         self._s1_prev[(f.name, b.name)] = f.body.to_mouth_frame(b.pos)[0]
+
+    def _alarm(self, f: Fish, reason: str) -> None:
+        """魚を驚かせる（同じ出来事で何度も数えないよう 1 秒の不応期を置く）。"""
+        if self.t < self._spook_until.get(f.name, -1.0):
+            return
+        self._spook_until[f.name] = self.t + 1.0
+        handler = getattr(f.brain, "alarm", None)
+        if handler is not None:
+            handler()
+        self._emit("alarm", fish=f.name, reason=reason)
+
+    def mood_out(self) -> FishMood:
+        """この投の終わりの魚の状態（次の投へ持ち越す）。空振り等の回数だけ泳層が浮く。"""
+        bp = self.params.behavior
+        caution = self.mood_in.caution_extra
+        alarms = 0
+        for f in self.fish:
+            caution = max(caution, getattr(f.brain, "caution_extra", 0.0))
+            alarms = max(alarms, getattr(f.brain, "alarms", 0))
+        return FishMood(caution, self.mood_in.rise + bp.miss_rise * alarms)
 
     def _substeps(self, dt: float) -> int:
         m_fl = self.float.axial_mass
@@ -341,7 +377,16 @@ class World:
             f.last_command = cmd
             commands[f.name] = cmd
             if cmd.strike and f.held is None and not f.hooked:
-                f.suction.strike()
+                if f.suction.strike(cmd.strike_scale) and cmd.strike_scale < 1.0:
+                    self._emit("nibble", fish=f.name, scale=cmd.strike_scale)
+            if cmd.swallow and f.held is not None and not f.hooked and f.mouth_state is not None:
+                mc = f.mouth_state
+                if mc.phase is HookPhase.EMBEDDED and not mc.swallowed:
+                    # 飲み込み: エサとハリを口腔の奥へ運ぶ（文書 v0.2 §4.4）
+                    mc.depth = max(mc.depth, p.suction.cavity_length - 0.5 * f.held.size)
+                    mc.depth_rate = 0.0
+                    mc.swallowed = True
+                    self._emit("swallowed", fish=f.name, bait=f.held.name)
             if cmd.spit and f.held is not None and not f.hooked:
                 if f.suction.expel():
                     self._emit("expel_start", fish=f.name, bait=f.held.name)
@@ -415,13 +460,15 @@ class World:
                 self._attach_to_fish(b, f, res.eye_world)
                 self.result = self.result or "hooked"
                 self._emit("hooked", fish=f.name, bait=b.name, contact=mc.contact_kind,
-                           rupture_speed=mc.rupture_speed, peak_tension=mc.peak_tension)
+                           rupture_speed=mc.rupture_speed, peak_tension=mc.peak_tension, swallowed=mc.swallowed)
             elif res.outcome is MouthOutcome.EXPELLED:
                 # 吐出相なら通常の吐き出し、そうでなければ張力でエサごと引き抜かれた（すっぽ抜け）
                 kind = "expelled" if f.suction.flow_speed() < 0.0 else "slipped"
                 self._emit(kind, fish=f.name, bait=b.name, phase="embedded", contact=None,
                            gape=f.suction.gape(), peak_tension=mc.peak_tension,
                            reason="pulled_out" if kind == "slipped" else None)
+                if kind == "slipped":
+                    self._alarm(f, "pulled_out")
                 self._release(f, f.body.mouth() + f.body.axis() * (0.5 * b.size + 1e-3), res.eye_velocity, strip_bait=False)
             elif res.outcome in (MouthOutcome.SLIPPED, MouthOutcome.SHALLOW):
                 kind = "slipped" if res.outcome is MouthOutcome.SLIPPED else "shallow"
@@ -430,6 +477,7 @@ class World:
                            gape=f.suction.gape(), peak_tension=mc.peak_tension, reason=mc.slip_reason)
                 strip = mc.phase is not HookPhase.EMBEDDED
                 self._release(f, res.eye_world, res.eye_velocity, strip_bait=strip)
+                self._alarm(f, kind)
 
         # 6) 積分
         alpha_rod = self.rod.angular_acceleration(-f_main)
@@ -497,6 +545,20 @@ class World:
                         b.vel = b.vel - vn * e1
                     self._s1_prev[key] = 1e-5
                     self._emit("lip_block", fish=f.name, bait=b.name, gape=g)
+
+        # 7b) 目の前でエサが跳ねた（空振りのアワセなど）: 驚いて離れる（ウワズリ）
+        bp = p.behavior
+        any_sucking = any(x.suction.busy for x in self.fish)  # 吸い込み流でエサが動くのは驚く理由にならない
+        for f in self.fish:
+            if any_sucking or f.hooked or f.held is not None:
+                continue
+            m = f.body.mouth()
+            for b in self.baits:
+                if b.state is not BaitState.FREE:
+                    continue
+                if math.hypot(*b.vel) > bp.spook_speed and math.hypot(*(b.pos - m)) < bp.spook_radius:
+                    self._alarm(f, "spooked")
+                    break
 
         # 8) エサの溶解
         for b in self.baits:

@@ -81,6 +81,7 @@ class MouthContents:
     clamped_front: bool = False
     peak_tension: float = 0.0
     slip_reason: str | None = None  # through / lip_slide / opened / pulled_out
+    swallowed: bool = False  # 飲み込まれて口腔の奥へ運ばれた（掛かれば「飲まれ」）
 
 
 @dataclass

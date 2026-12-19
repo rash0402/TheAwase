@@ -59,7 +59,7 @@ class SuctionPhase(enum.Enum):
 class SuctionModel(Protocol):
     phase: SuctionPhase
 
-    def strike(self) -> bool: ...
+    def strike(self, scale: float = 1.0) -> bool: ...
     def expel(self) -> bool: ...
     def set_holding(self, holding: bool) -> None: ...
     def step(self, dt: float) -> None: ...
@@ -87,12 +87,15 @@ class MullerSuction:
         self._u = 0.0
         self._g_from = sp.gape_rest
         self._u_from = 0.0
+        self.scale = 1.0  # 直近の吸い込みの強さ（1 = 本吸い込み、<1 = 小吸引）
 
     # -- 指令 -------------------------------------------------------------------
-    def strike(self) -> bool:
+    def strike(self, scale: float = 1.0) -> bool:
+        """吸い込みを始める。scale < 1 はバラケ粒子を吸う小吸引（U_max と開口の増分を縮める）。"""
         if self.phase not in (SuctionPhase.REST,):
             return False
         self.phase, self.t = SuctionPhase.SUCTION, 0.0
+        self.scale = min(max(scale, 0.0), 1.0)
         return True
 
     def expel(self) -> bool:
@@ -110,9 +113,10 @@ class MullerSuction:
         sp, hp, ep = self.sp, self.hp, self.ep
         self.t += dt
         if self.phase is SuctionPhase.SUCTION:
-            self._g = sp.gape_rest + (sp.gape_max - sp.gape_rest) * shape_phi(self.t / sp.t_peak_gape, sp.alpha_gape)
+            k = self.scale
+            self._g = sp.gape_rest + k * (sp.gape_max - sp.gape_rest) * shape_phi(self.t / sp.t_peak_gape, sp.alpha_gape)
             t_u = sp.flow_peak_ratio * sp.t_peak_gape
-            self._u = sp.U_max * shape_phi(self.t / t_u, sp.alpha_flow)
+            self._u = k * sp.U_max * shape_phi(self.t / t_u, sp.alpha_flow)
             if self.t >= sp.duration:
                 self.phase, self.t = SuctionPhase.CLOSING, 0.0
                 self._g_from, self._u_from = self._g, self._u

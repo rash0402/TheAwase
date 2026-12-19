@@ -43,6 +43,9 @@ class EnvParams:
     nu_w: float = P(1.0e-6, "m^2/s", status="standard")
     g: float = P(9.81, "m/s^2", status="standard")
     surface_tension: float = P(0.072, "N/m", status="standard")  # 拡張: ウキ喫水線
+    # 水温。魚の活性（行動の速さ・頻度）だけに効かせる。吸引の運動学（t_g, U_max）は変えない:
+    # 魚の捕食運動学は水温への依存が小さいという報告がある（Turingan & Sloan 2016, Q10≈1、コイ科ではない）
+    water_temp: float = P(18.0, "degC", status="ext")
 
 
 # ---------------------------------------------------------------------------
@@ -255,7 +258,13 @@ class BehaviorParams:
     inspect_sway_period: float = P(1.6, "s", status="placeholder")
     strike_distance: float = P(0.008, "m", status="placeholder")  # 吸い込みを始める口〜エサ中心距離
     strike_speed: float = P(0.05, "m/s", status="placeholder")
-    hold_style_weights: tuple[float, float, float] = P((0.6, 0.2, 0.2), "-", status="placeholder")  # ツン・食い上げ・消し込み
+    # 取り込み後の事後動作 m ∈ (stay, rise, dive, back) の基準確率 p0(m)（文書 v0.2 §4.4 の softmax）
+    hold_motion_prior: tuple[float, float, float, float] = P((0.55, 0.2, 0.15, 0.1), "-", status="placeholder")
+    motion_k_activity: float = P(2.0, "-", status="placeholder")  # k_a: 活性が高いほど rise/dive が増える（符号のみ経験則）
+    motion_k_bottom: float = P(1.0, "-", status="placeholder")  # k_b: 底釣りでは食い上げ（rise）が増える（符号のみ経験則）
+    activity_mean: float = P(0.5, "-", status="placeholder")  # ā: 活性の基準値
+    bottom_fishing: bool = P(False, "-", status="ext")  # I_b: 底釣りなら true（現在の仕掛けは宙釣り）
+    hold_back_speed: float = P(0.03, "m/s", status="placeholder")  # 事後動作 back（咥えて後ずさり）の速さ
     hold_down_speed: float = P(0.03, "m/s", status="placeholder")
     hold_up_speed: float = P(0.04, "m/s", status="placeholder")
     hold_dive_speed: float = P(0.15, "m/s", status="placeholder")
@@ -272,6 +281,26 @@ class BehaviorParams:
     p_rise_then_dive: float = P(0.5, "-", status="placeholder")  # 上昇の後に潜行（引き込み）へ移る確率 p_rd（文書 v0.2 §4.4）
     # 吐き出しがうまくいかないとき（ハリが口唇に掛かっている等）は首を振って外す
     spit_timeout: float = P(0.5, "s", status="placeholder")
+    # --- 2026-12-19 調査で追加（docs/research/hera_feeding.md） ---
+    # 水温と活性: 活性 a = clip(hunger · Q10^((T − T_ref)/10), 0, 1)。T < T_min では寄らない
+    activity_q10: float = P(2.0, "-", status="placeholder")  # 行動の速さ・頻度の温度係数（代謝の一般的な値を仮置き）
+    activity_temp_ref: float = P(20.0, "degC", status="placeholder")
+    feeding_temp_min: float = P(4.0, "degC", status="empirical")  # エサを食べる限界水温（マルキユー基礎知識 01、経験則）
+    # サワリ: 品定め中に、エサの周りに漂うバラケ・溶けた粒子を小さく吸う（ポアソン過程、文書 v0.2 §4.4 の ν_bara）。
+    # ヘラブナは鰓耙 106〜120 本の濾過食者で、コイ科は浮遊粒子を低強度の吸い込みの繰り返しで摂る（Sibbing 1984 の gulping）
+    nibble_rate: float = P(1.2, "1/s", status="placeholder")  # ν_bara（活性 a を掛ける）
+    nibble_intensity: float = P(0.5, "-", status="placeholder")  # 小吸引の強さ（U_max と開口の増分に掛ける比）
+    nibble_reach: float = P(0.010, "m", status="placeholder")  # 小吸引で狙う粒子の、エサ中心からの距離
+    # 飲み込み: 保持中にハザード λ_sw·a で起き、エサとハリを口腔の奥へ運ぶ（文書 v0.2 §4.4）
+    swallow_rate: float = P(0.4, "1/s", status="placeholder")
+    # 吐き出しの後の再吸い込み: 同じエサを繰り返し咥えては吐く（味の評価の繰り返し）。確率に活性 a を掛ける
+    regrasp_prob: float = P(0.6, "-", status="placeholder")
+    # ウワズリ: 空振り・すっぽ抜け・エサが目の前で跳ねたときに警戒し、泳層が浮く（文書 v0.2 §4.3 の Δc_miss, Δy_uw）
+    miss_caution_gain: float = P(0.15, "-", status="placeholder")
+    miss_rise: float = P(0.05, "m", status="placeholder")
+    spook_speed: float = P(0.3, "m/s", status="placeholder")  # 魚の口から spook_radius 以内でエサがこれより速く動くと驚く
+    spook_radius: float = P(0.15, "m", status="placeholder")
+    mood_recovery: float = P(0.3, "-", status="placeholder")  # 1 投ごとに警戒・浮きが元へ戻る割合
 
 
 @dataclass(frozen=True)
