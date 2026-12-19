@@ -1,0 +1,94 @@
+"""フルシステムでのアワセ（竿→道糸→ウキ→オモリ→ハリス→ハリ→口）と検証項目 V5・V7。
+
+魚が自然に寄るまでの待ち時間を省くため、scenarios.bite_ready_world で魚をエサの手前に置く。
+"""
+
+import collections
+
+import numpy as np
+import pytest
+
+from theawase.core import Simulator
+from theawase.core.hooking import classify_awase
+from theawase.core.params import CoreParams
+from theawase.core.scenarios import awase, bite_ready_world, run_until
+
+# 文書 v0.1 の μ_p = 0.3 は仮置きで、最適タイミングでも口掛かり率が 2 割程度になる。
+# ここでは「タイミングに対する結果の並び」を検証したいので μ_p = 0.5 を使う。
+MU = 0.5
+SEEDS = range(6)
+
+
+def _trial(seed, after_suction, duration, d_angle=0.12, mu=MU):
+    w = bite_ready_world(CoreParams().override({"hook": {"mu_point": mu}}), seed=seed)
+    sim = Simulator(w)
+    assert run_until(sim, lambda w: w.fish[0].suction.phase.value == "suction", 2.0)
+    run_until(sim, lambda w: False, after_suction)
+    t0 = awase(sim, d_angle, duration)
+    return classify_awase(w.events, t0, 0.6), w
+
+
+@pytest.mark.slow
+def test_v7_timing_orders_outcomes():
+    """V7: 早すぎ→すっぽ抜け、適正→口掛かり、遅すぎ→空振り（時間窓は書き込んでいない）。
+
+    時刻は吸い込み開始から。竿の動きがハリに届くまでの伝達遅れ（約 0.1 s）があるので、
+    プレイヤーにとっての適正窓は物理的な窓より前にずれる（文書 §8）。
+    """
+    res = collections.defaultdict(collections.Counter)
+    for seed in SEEDS:
+        for label, t in (("early", 0.0), ("good", 0.15), ("late", 1.5)):
+            r, _ = _trial(seed, t, 0.08)
+            res[label][r] += 1
+    n = len(SEEDS)
+    assert res["early"]["hooked"] <= 1 and res["early"]["slipped"] >= n - 1
+    assert res["good"]["hooked"] >= n // 2 + 1
+    assert res["late"]["miss"] >= n - 1 and res["late"]["hooked"] == 0
+
+
+@pytest.mark.slow
+def test_slow_lift_slips_where_sharp_hooks():
+    """同じ時刻でも、ゆっくり聞き上げると口掛かりが減る（張力で吐かれる・破断前に外れる）。"""
+    sharp = sum(_trial(s, 0.15, 0.08)[0] == "hooked" for s in SEEDS)
+    slow = sum(_trial(s, 0.15, 0.6)[0] == "hooked" for s in SEEDS)
+    assert sharp > slow
+
+
+@pytest.mark.slow
+def test_hooked_fish_and_tension_path():
+    """口掛かりしたとき、張力は竿→道糸→ウキ→オモリ→ハリスの経路で伝わり、合わせ切れしない。"""
+    for seed in SEEDS:
+        r, w = _trial(seed, 0.15, 0.08)
+        if r == "hooked":
+            ev = next(e for e in w.events if e.kind == "hooked")
+            assert ev.detail["contact"] in ("lip", "wall")
+            assert w.main_line.peak_tension > 0 and w.lower_line.peak_tension > 0
+            assert ev.detail["peak_tension"] < w.params.line.tippet_break
+            return
+    pytest.fail("口掛かりが 1 回も起きなかった")
+
+
+@pytest.mark.slow
+def test_v5_float_signal_magnitudes():
+    """V5: サワリ（品定め中の揺れ）は数 mm、保持中のアタリは 1〜3 目盛りの桁。"""
+    w = bite_ready_world(seed=1)
+    sim = Simulator(w)
+    fish = w.fish[0]
+    from theawase.core.fish.behavior import HeraState
+
+    fish.brain.force_state(HeraState.INSPECT, 3.0)
+    sawari = []
+    for _ in range(3000):
+        sim.advance(sim.dt)
+        sawari.append(w.float.exposure_length())
+    sawari = np.array(sawari[500:]) * 1e3
+    detrended = sawari - np.polyval(np.polyfit(np.arange(len(sawari)), sawari, 1), np.arange(len(sawari)))
+    assert 0.1 < np.ptp(detrended) < 10.0  # 数 mm
+
+    assert run_until(sim, lambda w: w.fish[0].state_name == "保持", 10.0)
+    hold = []
+    while fish.state_name == "保持":
+        sim.advance(sim.dt)
+        hold.append(w.float.exposure_length())
+    marks = np.ptp(hold) / w.params.float.mark_spacing
+    assert 0.3 < marks < 6.0

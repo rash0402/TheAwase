@@ -1,0 +1,108 @@
+{
+  "_meta": {
+    "schema_version": "0.1",
+    "description": "TheAwase フッキング数理モデルのパラメータ既定値（hooking_model.md と対応）",
+    "units": "SI（m, kg, s, N, Pa）。角度は rad",
+    "status_legend": {
+      "lit": "文献値をそのまま採用",
+      "derived": "文献の報告値から本文書で導出・換算",
+      "placeholder": "仮置き。文献値なし。実験・同定で置き換える",
+      "inherited": "旧版 TheAwase の config.py から継承",
+      "standard": "物理定数・標準値"
+    }
+  },
+  "env": {
+    "rho_w":   {"symbol": "ρ_w",  "value": 998.0,   "unit": "kg/m^3", "status": "standard", "source": "20℃の淡水"},
+    "nu_w":    {"symbol": "ν_w",  "value": 1.0e-6,  "unit": "m^2/s",  "status": "standard", "source": "20℃の淡水"},
+    "g":       {"symbol": "g",    "value": 9.81,    "unit": "m/s^2",  "status": "standard", "source": "-"}
+  },
+  "fish": {
+    "length":        {"symbol": "L_f",   "value": 0.35,  "unit": "m",     "status": "placeholder", "source": "ヘラブナ成魚の代表値として仮置き"},
+    "mass":          {"symbol": "m_f",   "value": 0.8,   "unit": "kg",    "status": "placeholder", "source": "同上"},
+    "added_mass_coeff": {"symbol": "C_af", "value": 0.2, "unit": "-",     "status": "placeholder", "source": "扁平体の付加質量係数の目安"},
+    "frontal_area":  {"symbol": "A_f",   "value": 0.004, "unit": "m^2",   "status": "placeholder", "source": "-"},
+    "drag_coeff":    {"symbol": "C_Df",  "value": 0.1,   "unit": "-",     "status": "placeholder", "source": "-"},
+    "thrust_max":    {"symbol": "F_th,max", "value": 2.0, "unit": "N",    "status": "placeholder", "source": "-"},
+    "yaw_inertia":   {"symbol": "I_f",   "value": 4.0e-3, "unit": "kg m^2", "status": "placeholder", "source": "m_f L_f^2/24 の概算"}
+  },
+  "suction": {
+    "gape_rest":     {"symbol": "G_0",   "value": 0.005, "unit": "m",  "status": "derived",     "source": "Gidmark et al. 2012（コイ 300–400 mm、開始時 約6 mm、閉口突出 <5 mm）"},
+    "gape_max":      {"symbol": "G_max", "value": 0.015, "unit": "m",  "status": "derived",     "source": "Gidmark et al. 2012（コイ開口突出で約18 mm）を体長で縮小"},
+    "t_peak_gape":   {"symbol": "t_g",   "value": 0.034, "unit": "s",  "status": "lit",         "source": "Staab et al. 2012（キンギョ TTPG 平均34 ms）"},
+    "flow_peak_ratio": {"symbol": "r_p", "value": 1.75,  "unit": "-",  "status": "lit",         "source": "Staab et al. 2012（キンギョの流速ピークは TTPG の約175%）"},
+    "U_max":         {"symbol": "U_max", "value": 1.0,   "unit": "m/s","status": "placeholder", "source": "ブルーギル 2.5–3.5 m/s（Holzman et al. 2007; Bishop et al. 2008）よりキンギョは低い（Staab et al. 2012）ことからの仮置き"},
+    "alpha_gape":    {"symbol": "α_g",   "value": 2.0,   "unit": "-",  "status": "lit",         "source": "Muller et al. 1982 の形状関数、α=2（Wainwright & Day 2007 が採用）"},
+    "alpha_flow":    {"symbol": "α_u",   "value": 2.0,   "unit": "-",  "status": "lit",         "source": "同上"},
+    "kappa":         {"symbol": "κ",     "value": 2.8,   "unit": "-",  "status": "derived",     "source": "Day et al. 2005（G/2で25%、Gで5%）と Wainwright & Day 2007 式2.1 への指数関数当てはめ（κ=2.5–3.0）"},
+    "xi_max":        {"symbol": "ξ_max", "value": 2.0,   "unit": "-",  "status": "derived",     "source": "流れ場の有効範囲（≈口径の1–2倍、Day et al. 2005）"},
+    "angular_exponent": {"symbol": "n_θ", "value": 2.0,  "unit": "-",  "status": "placeholder", "source": "前方半球への集中度"},
+    "duration":      {"symbol": "T_s",   "value": 0.12,  "unit": "s",  "status": "placeholder", "source": "底生コイ科は流れを持続（Staab et al. 2012 の定性的記述）"},
+    "cavity_length": {"symbol": "L_c",   "value": 0.03,  "unit": "m",  "status": "placeholder", "source": "-"},
+    "cavity_radius": {"symbol": "R_c",   "value": 0.008, "unit": "m",  "status": "placeholder", "source": "-"},
+    "protrusion_max": {"symbol": "ℓ_pr", "value": 0.006, "unit": "m",  "status": "placeholder", "source": "コイ科の上顎突出（Gidmark et al. 2012）。数値は未確認"}
+  },
+  "hold": {
+    "gape_hold":     {"symbol": "G_h",   "value": 0.004, "unit": "m",  "status": "derived",     "source": "Gidmark et al. 2012（閉口突出 <5 mm）"},
+    "T_hold_median": {"symbol": "T̃_h",  "value": 0.5,   "unit": "s",  "status": "placeholder", "source": "文献値なし。同定対象"},
+    "T_hold_logsigma": {"symbol": "σ_h", "value": 0.5,   "unit": "-",  "status": "placeholder", "source": "対数正規分布の形状"},
+    "tension_detect": {"symbol": "T_det","value": 0.02,  "unit": "N",  "status": "placeholder", "source": "文献値なし"},
+    "reaction_latency": {"symbol": "τ_r","value": 0.10,  "unit": "s",  "status": "placeholder", "source": "文献値なし"},
+    "lambda_0":      {"symbol": "λ_0",   "value": 0.0,   "unit": "1/s","status": "placeholder", "source": "張力以外の基礎吐き出しハザード"},
+    "beta_T":        {"symbol": "β_T",   "value": 50.0,  "unit": "1/(N s)", "status": "placeholder", "source": "張力感知による吐き出しハザード係数"}
+  },
+  "expel": {
+    "U_exp":         {"symbol": "U_exp", "value": 0.5,   "unit": "m/s","status": "placeholder", "source": "逆流の存在は Sibbing et al. 1986; Callan & Sanderson 2003。数値なし"},
+    "duration":      {"symbol": "T_e",   "value": 0.05,  "unit": "s",  "status": "placeholder", "source": "-"}
+  },
+  "bait": {
+    "diameter":      {"symbol": "d_b",   "value": 0.008, "unit": "m",      "status": "placeholder", "source": "ヘラブナ用練りエサの代表寸法"},
+    "density":       {"symbol": "ρ_b",   "value": 1150.0,"unit": "kg/m^3", "status": "placeholder", "source": "要計測"},
+    "drag_coeff":    {"symbol": "C_d",   "value": 0.47,  "unit": "-",      "status": "standard",    "source": "球の標準値（Re≈10^3–10^5）"},
+    "added_mass_coeff": {"symbol": "C_a","value": 0.5,   "unit": "-",      "status": "lit",         "source": "球（Wainwright & Day 2007）"},
+    "dissolve_rate": {"symbol": "k_m",   "value": 0.01,  "unit": "1/s",    "status": "placeholder", "source": "エサの溶解。旧版の可変質量の考え方を継承"}
+  },
+  "hook": {
+    "mass":          {"symbol": "m_h",   "value": 3.0e-5,"unit": "kg", "status": "placeholder", "source": "小型ヘラバリの概算（要計測）"},
+    "shank_length":  {"symbol": "ℓ_s",   "value": 0.008, "unit": "m",  "status": "placeholder", "source": "要計測"},
+    "gap":           {"symbol": "w",     "value": 0.004, "unit": "m",  "status": "placeholder", "source": "要計測"},
+    "wire_diameter": {"symbol": "d_w",   "value": 0.0005,"unit": "m",  "status": "placeholder", "source": "要計測"},
+    "point_angle":   {"symbol": "θ_p",   "value": 0.0,   "unit": "rad","status": "placeholder", "source": "0 = 軸と平行（J型）。円形バリは π/2 付近（Cooke & Suski 2004 の形状定義）"},
+    "seat_depth":    {"symbol": "δ_req", "value": 0.002, "unit": "m",  "status": "placeholder", "source": "掛かり成立に要る刺入深さ（スレバリ）"},
+    "barbless":      {"symbol": "-",     "value": true,  "unit": "-",  "status": "placeholder", "source": "ヘラブナ釣りの一般的仕様"},
+    "mu_point":      {"symbol": "μ_p",   "value": 0.3,   "unit": "-",  "status": "placeholder", "source": "ハリ先と組織の静摩擦係数"}
+  },
+  "tissue": {
+    "f_rupture_0":   {"symbol": "f_r0",  "value": 0.8,   "unit": "N",  "status": "placeholder", "source": "低速での破断力。魚の口唇の文献値なし"},
+    "f_rupture_inf": {"symbol": "f_r∞",  "value": 0.4,   "unit": "N",  "status": "placeholder", "source": "高速での破断力"},
+    "v_sat":         {"symbol": "v_s",   "value": 0.05,  "unit": "m/s","status": "lit",         "source": "Mahvash & Dupont 2010（ブタ心臓・注射針で 35–70 mm/s）"},
+    "tau_s":         {"symbol": "τ_s",   "value": 0.5,   "unit": "s",  "status": "lit",         "source": "Mahvash & Dupont 2010（ブタ心臓）"},
+    "k_static_1":    {"symbol": "a_1",   "value": 26.0,  "unit": "N/m",   "status": "lit", "source": "Mahvash & Dupont 2010: f_s=0.01δ²+0.026δ（δ:mm, f:N）を SI 換算"},
+    "k_static_2":    {"symbol": "a_2",   "value": 1.0e4, "unit": "N/m^2", "status": "lit", "source": "同上"},
+    "k_dynamic":     {"symbol": "k_d",   "value": 46.0,  "unit": "N/m",   "status": "lit", "source": "Mahvash & Dupont 2010: k=0.046 N/mm を SI 換算"},
+    "cutting_force": {"symbol": "f_c",   "value": 0.2,   "unit": "N",  "status": "placeholder", "source": "f_c = R w_c（Mahvash & Dupont 2010 式13）。R, w_c は未計測"},
+    "friction_per_depth": {"symbol": "c_f", "value": 50.0, "unit": "N/m", "status": "placeholder", "source": "刺入深さ比例の摩擦（Okamura et al. 2004 の分解に倣う）"}
+  },
+  "line": {
+    "E":             {"symbol": "E_ℓ",   "value": 2.5e9, "unit": "Pa", "status": "placeholder", "source": "ナイロンの代表値として仮置き（要計測）"},
+    "main_diameter": {"symbol": "d_m",   "value": 1.65e-4, "unit": "m","status": "placeholder", "source": "道糸0.8号相当として仮置き"},
+    "tippet_diameter": {"symbol": "d_t", "value": 1.17e-4, "unit": "m","status": "placeholder", "source": "ハリス0.5号相当として仮置き"},
+    "tippet_length": {"symbol": "L_t",   "value": 0.45,  "unit": "m",  "status": "inherited",   "source": "旧版 TIPPET_LENGTH"},
+    "tippet_break":  {"symbol": "T_brk", "value": 6.0,   "unit": "N",  "status": "placeholder", "source": "要計測"},
+    "damping_ratio": {"symbol": "ζ_ℓ",   "value": 0.05,  "unit": "-",  "status": "placeholder", "source": "-"},
+    "normal_drag_coeff": {"symbol": "C_n", "value": 1.2, "unit": "-",  "status": "standard",    "source": "円柱の直交流抗力係数の目安（Morison et al. 1950 型の抗力項）"},
+    "sinker_mass":   {"symbol": "m_s",   "value": 1.5e-3,"unit": "kg", "status": "placeholder", "source": "板オモリ。ウキ浮力と釣り合うよう決める"}
+  },
+  "rod": {
+    "length":        {"symbol": "L_r",   "value": 3.6,   "unit": "m",  "status": "placeholder", "source": "12尺竿"},
+    "tip_mass_eq":   {"symbol": "m_r",   "value": 0.02,  "unit": "kg", "status": "placeholder", "source": "1次曲げモードの等価質量"},
+    "f1":            {"symbol": "f_1",   "value": 3.0,   "unit": "Hz", "status": "placeholder", "source": "1次固有振動数（要計測）"},
+    "zeta":          {"symbol": "ζ_r",   "value": 0.05,  "unit": "-",  "status": "placeholder", "source": "-"}
+  },
+  "float": {
+    "_note": {"symbol": "-", "value": "旧版 float_model.py の形状・浮力・姿勢モデルを継承", "unit": "-", "status": "inherited", "source": "旧版"}
+  },
+  "sim": {
+    "dt_phys":       {"symbol": "Δt",    "value": 1.0e-3, "unit": "s", "status": "placeholder", "source": "通常時"},
+    "dt_strike":     {"symbol": "Δt_s",  "value": 1.0e-4, "unit": "s", "status": "placeholder", "source": "ハリ・組織接触中（硬い系）"}
+  }
+}
