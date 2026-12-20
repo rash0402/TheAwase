@@ -28,6 +28,7 @@ from theawase.core.fish.body import Fish
 from theawase.core.float_body import FloatBody
 from theawase.core.hooking import GeometricPunctureMouth, HookPhase, MouthModel, MouthOutcome, rupture_force
 from theawase.core.line import Tether
+from theawase.core.mainline import SinkingLine, StraightLine
 from theawase.core.params import CoreParams
 from theawase.core.rod import Rod
 from theawase.core.tackle import BaitHook, BaitState, Sinker
@@ -98,6 +99,7 @@ class Snapshot:
     baits: list[BaitSnapshot]
     fish: list[FishSnapshot]
     result: str | None
+    main_line_points: tuple = ()  # 道糸の質点列（ウキ足 → 竿先）
 
 
 def _clamp(v: np.ndarray, limit: float) -> tuple[np.ndarray, bool]:
@@ -145,8 +147,13 @@ class World:
         self.rod = Rod(p.rod)
         self.float = FloatBody(p.float, env)
         exp_unbaited = p.float.exposure_marks_unbaited * p.float.mark_spacing
+        # 沈んだ道糸がウキ足を下へ引く力（エサ無しのトップの出は道糸を張った状態で合わせる）
+        self.main_attach_s = min(max(p.float.main_line_attach, 0.0), self.float.total_length)
+        self.sinking_line = p.line.main_line_model == "sinking"
+        self.line_load = self._estimate_line_load(exp_unbaited) if self.sinking_line else 0.0
         if p.line.sinker_mass is None:
-            m_s = rig_design.sinker_mass_for_exposure(self.float, exp_unbaited, p.hook, 2, p.line, env)
+            m_s = rig_design.sinker_mass_for_exposure(self.float, exp_unbaited, p.hook, 2, p.line, env,
+                                                      line_load=self.line_load)
         else:
             m_s = p.line.sinker_mass
         self.sinker = Sinker(p.line, m_s, env)
@@ -159,8 +166,6 @@ class World:
         # --- 糸 ---
         L = p.line
         m_float = self.float.mass
-        self.main_line = Tether.make("main", L.E, L.main_diameter, L.air_length, L.damping_ratio,
-                                     _mu(p.rod.tip_mass_eq, m_float), L.main_break)
         self.lower_line = Tether.make("lower", L.E, L.main_diameter, L.float_to_sinker, L.damping_ratio,
                                       _mu(m_float, self.sinker.effective_mass()), L.main_break)
         self.harisu = {
@@ -178,14 +183,18 @@ class World:
             apparent += sum(b.hook_p.mass * (1 - rho / b.hook_p.density) for b in self.baits)
         else:
             raise ValueError(f"未知の start: {start}")
-        tip_y = rig_design.equilibrium_exposure(self.float, apparent, env)
+        tip_y = rig_design.equilibrium_exposure(self.float, apparent + self.line_load / env.g, env)
         rod_tip = self.rod.tip()
-        self.main_attach_s = min(max(p.float.main_line_attach, 0.0), self.float.total_length)
         attach_y = tip_y - (self.float.total_length - self.main_attach_s)
         dy = rod_tip[1] - attach_y
         dist = L.initial_slack_ratio * L.air_length
         dx = math.sqrt(max(dist * dist - dy * dy, 0.0))
         self.float.place_upright(tip_y, rod_tip[0] + dx)
+        if self.sinking_line:
+            self.main_line = self._make_main_line(self.float.point(self.main_attach_s), rod_tip)
+        else:
+            self.main_line = StraightLine(Tether.make("main", L.E, L.main_diameter, L.air_length, L.damping_ratio,
+                                                      _mu(p.rod.tip_mass_eq, m_float), L.main_break))
         stretch = apparent * env.g / self.lower_line.stiffness
         self.sinker.pos = self.float.bottom_point() - np.array([0.0, L.float_to_sinker + stretch])
         for b in self.baits:
@@ -299,6 +308,38 @@ class World:
             caution = max(caution, getattr(f.brain, "caution_extra", 0.0))
             alarms = max(alarms, getattr(f.brain, "alarms", 0))
         return FishMood(caution, self.mood_in.rise + bp.miss_rise * alarms)
+
+    def _make_main_line(self, foot: np.ndarray, rod_tip: np.ndarray) -> SinkingLine:
+        """道糸: ウキ足から斜め下へ沈み、竿寄りで水面に出て竿先へ（道糸を沈めた状態から始める）。"""
+        L, env = self.params.line, self.params.env
+        span = foot[0] - rod_tip[0]
+        low = np.array([foot[0] - L.main_sink_span * span, -max(L.main_sink_depth, -foot[1] + 0.01)])
+        entry = np.array([rod_tip[0] + L.main_entry_span * span, 0.0])  # 竿寄りで水面に出る点
+        path = [np.asarray(foot, float), low, entry, np.asarray(rod_tip, float)]
+        length = float(sum(np.linalg.norm(path[i + 1] - path[i]) for i in range(len(path) - 1)))
+        line = SinkingLine("main", L.E, L.main_diameter, L.main_density, length, L.main_links,
+                           L.damping_ratio, L.main_break, env.rho_w, env.g, L.normal_drag_coeff,
+                           L.main_tangent_drag_coeff, L.main_added_mass_coeff)
+        line.place(path)
+        return line
+
+    def _estimate_line_load(self, exposure: float) -> float:
+        """両端を固定して道糸だけを 2 秒なじませ（最後の 0.5 秒の平均）、ウキ足を下へ引く力 [N] を求める（オモリ合わせ用）。"""
+        L = self.params.line
+        rod_tip = self.rod.tip()
+        foot_y = exposure - (self.float.total_length - self.main_attach_s)
+        dy = rod_tip[1] - (foot_y + self.float.total_length - self.main_attach_s)
+        dist = L.initial_slack_ratio * L.air_length
+        foot = np.array([rod_tip[0] + math.sqrt(max(dist * dist - dy * dy, 0.0)), foot_y])
+        line = self._make_main_line(foot, rod_tip)
+        zero = np.zeros(2)
+        fy = []
+        for k in range(1000):
+            f_foot, _ = line.prepare(foot, zero, rod_tip, zero)
+            line.integrate(0.002)
+            if k >= 750:
+                fy.append(-float(f_foot[1]))
+        return max(0.0, float(np.mean(fy)))
 
     def _substeps(self, dt: float) -> int:
         m_fl = self.float.axial_mass
@@ -416,7 +457,7 @@ class World:
         # 道糸の竿側は上側のウキゴム（足）に掛かる
         top_p, top_v = fl.point(self.main_attach_s), fl.point_velocity(self.main_attach_s)
         bot_p, bot_v = fl.bottom_point(), fl.point_velocity(0.0)
-        f_main = self.main_line.force_on_a(top_p, top_v, rod_tip, rod_tip_v)
+        f_main, f_rod = self.main_line.prepare(top_p, top_v, rod_tip, rod_tip_v)
         f_lower = self.lower_line.force_on_a(bot_p, bot_v, self.sinker.pos, self.sinker.vel)
         drag_lower = self._morison(self.lower_line, bot_v, self.sinker.vel, bot_p, self.sinker.pos)
         f_float_bottom = f_lower + drag_lower
@@ -481,7 +522,8 @@ class World:
                 self._alarm(f, kind)
 
         # 6) 積分
-        alpha_rod = self.rod.angular_acceleration(-f_main)
+        alpha_rod = self.rod.angular_acceleration(f_rod)
+        self.main_line.integrate(h)
         self.rod.integrate(self._guard(alpha_rod, lim_al), h)
 
         acc_f, alpha_f = fl.compute([(self.main_attach_s, f_main), (0.0, f_float_bottom)])
@@ -633,4 +675,5 @@ class World:
             float_exposure_marks=fl.exposure_marks(), sinker=tuple(self.sinker.pos),
             main_line_tension=self.main_line.tension, lower_line_tension=self.lower_line.tension,
             baits=baits, fish=fish, result=self.result,
+            main_line_points=tuple(map(tuple, self.main_line.points(fl.point(self.main_attach_s), self.rod.tip()))),
         )

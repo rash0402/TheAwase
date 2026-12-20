@@ -20,12 +20,14 @@ def submerged_volume_upright(fb: FloatBody, exposure_length: float) -> float:
 
 
 def sinker_mass_for_exposure(
-    fb: FloatBody, exposure_length: float, hook: HookParams, n_hooks: int, line: LineParams, env: EnvParams
+    fb: FloatBody, exposure_length: float, hook: HookParams, n_hooks: int, line: LineParams, env: EnvParams,
+    line_load: float = 0.0,
 ) -> float:
+    """エサ無しでトップが exposure_length 出るオモリの質量。line_load [N] は道糸がウキ足を下へ引く力。"""
     rho = env.rho_w
     v_sub = submerged_volume_upright(fb, exposure_length)
     hook_apparent = n_hooks * hook.mass * (1.0 - rho / hook.density)
-    m = (rho * v_sub - fb.mass - hook_apparent) / (1.0 - rho / line.sinker_density)
+    m = (rho * v_sub - fb.mass - hook_apparent - line_load / env.g) / (1.0 - rho / line.sinker_density)
     if m <= 0.0:
         raise ValueError("指定のトップ露出ではオモリ不要（ウキの浮力が不足）です")
     return m
