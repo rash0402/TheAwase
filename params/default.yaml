@@ -137,6 +137,8 @@ rod:
   prbm_gamma: {value: 0.85, unit: '-', status: lit}
   pivot: {value: [0.0, 0.5], unit: m, status: ext}
   angle: {value: -0.167, unit: rad, status: empirical}
+  tip_diameter: {value: 0.001, unit: m, status: placeholder}
+  water_drag_points: {value: 8, unit: '-', status: ext}
 
 float:
   segments:

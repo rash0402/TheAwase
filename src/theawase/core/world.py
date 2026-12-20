@@ -144,7 +144,7 @@ class World:
         self.rng = np.random.default_rng(p.sim.seed)
 
         # --- 竿・ウキ・オモリ・ハリ ---
-        self.rod = Rod(p.rod)
+        self.rod = Rod(p.rod, env.rho_w, env.nu_w, p.line.main_cd_coeff, p.line.main_cd_exponent, p.line.normal_drag_coeff)
         self.float = FloatBody(p.float, env)
         exp_unbaited = p.float.exposure_marks_unbaited * p.float.mark_spacing
         # 沈んだ道糸がウキ足を下へ引く力（エサ無しのトップの出は道糸を張った状態で合わせる）

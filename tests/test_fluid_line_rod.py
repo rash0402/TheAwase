@@ -70,3 +70,26 @@ def test_rod_tip_lags_hand():
     for _ in range(int(10.0 / dt)):
         rod.integrate(rod.angular_acceleration(np.zeros(2)), dt)
     assert rod.beta == pytest.approx(a1, abs=1e-3)
+
+
+def test_rod_tip_water_drag_opposes_motion():
+    """穂先の水中部分の抵抗: 動きに逆らうトルクで、穂先が水上なら 0、竿径 0 なら無効。"""
+    import dataclasses
+
+    from theawase.core import World
+    from theawase.core.params import CoreParams
+
+    w = World(CoreParams())
+    rod = w.rod
+    assert rod.tip()[1] < 0.0  # 既定の構えで穂先は水中
+    rod.beta_dot = 0.5
+    up = rod.water_torque()
+    rod.beta_dot = -0.5
+    down = rod.water_torque()
+    assert up < 0.0 < down and abs(up + down) < 1e-9
+    rod.beta = 0.3  # 穂先を水上へ
+    rod.beta_dot = 0.5
+    assert rod.water_torque() == 0.0
+    rod.p = dataclasses.replace(rod.p, tip_diameter=0.0)
+    rod.beta = rod.hand_angle
+    assert rod.water_torque() == 0.0

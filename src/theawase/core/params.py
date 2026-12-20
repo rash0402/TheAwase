@@ -214,6 +214,9 @@ class RodParams:
     prbm_gamma: float = P(0.85, "-", status="lit")  # 擬似剛体モデルの特性半径係数（Howell 2001）
     pivot: tuple[float, float] = P((0.0, 0.5), "m", status="ext")  # 竿掛けの位置
     angle: float = P(-0.167, "rad", status="empirical")  # 初期仰角。穂先が水深約 10 cm に入る（穂先は 10 cm 以上沈める、両うどんのヘラブナ釣り 2022）
+    # 穂先の水中部分の抵抗（法線方向の Morison 抗力。C_D は道糸と同じ Re の式 line.main_cd_*）。0 で無効
+    tip_diameter: float = P(1.0e-3, "m", status="placeholder")  # 穂先付近の竿の外径（へら竿の穂先 約 0.8〜1.2 mm と仮定）
+    water_drag_points: int = P(8, "-", status="ext")  # 水中部分を分ける積分点の数
 
 
 @dataclass(frozen=True)
