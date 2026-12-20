@@ -321,7 +321,8 @@ class World:
         length = float(sum(np.linalg.norm(path[i + 1] - path[i]) for i in range(len(path) - 1)))
         line = SinkingLine("main", L.E, L.main_diameter, L.main_density, length, L.main_links,
                            L.damping_ratio, L.main_break, env.rho_w, env.g, L.normal_drag_coeff,
-                           L.main_tangent_drag_coeff, L.main_added_mass_coeff)
+                           L.main_tangent_drag_coeff, L.main_added_mass_coeff,
+                           L.main_cd_coeff, L.main_cd_exponent, env.nu_w)
         line.place(path)
         return line
 

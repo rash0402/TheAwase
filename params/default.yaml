@@ -119,6 +119,8 @@ line:
   main_density: {value: 1140.0, unit: kg/m^3, status: standard}
   main_links: {value: 16, unit: '-', status: ext}
   main_tangent_drag_coeff: {value: 0.02, unit: '-', status: placeholder}
+  main_cd_coeff: {value: 4.4123, unit: '-', status: lit}
+  main_cd_exponent: {value: -0.2027, unit: '-', status: lit}
   main_added_mass_coeff: {value: 1.0, unit: '-', status: standard}
   main_sink_depth: {value: 0.3, unit: m, status: placeholder}
   main_sink_span: {value: 0.35, unit: '-', status: placeholder}

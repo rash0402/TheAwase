@@ -191,6 +191,10 @@ class LineParams:
     main_density: float = P(1140.0, "kg/m^3", status="standard")  # ナイロン
     main_links: int = P(16, "-", status="ext")  # 竿先〜ウキ足の区間数
     main_tangent_drag_coeff: float = P(0.02, "-", status="placeholder")  # 軸方向の摩擦抗力係数
+    # 法線抗力係数 C_D = a·Re^b（Re は糸径基準、1〜1e4 に制限）。山邉・熊本・西原（精密工学会誌 71(11), 2005）の同定式、
+    # 山邉ら（同 72(7):895–902, 2006）式 (13) に引用。a=0 なら normal_drag_coeff（一定）を使う
+    main_cd_coeff: float = P(4.4123, "-", status="lit")
+    main_cd_exponent: float = P(-0.2027, "-", status="lit")
     main_added_mass_coeff: float = P(1.0, "-", status="standard")  # 円柱の法線方向の付加質量係数
     main_sink_depth: float = P(0.30, "m", status="placeholder")  # 初期配置で沈めた道糸の最深部の水深（道糸を沈める）
     main_sink_span: float = P(0.35, "-", status="placeholder")  # 最深部の位置（ウキ足から竿先までの水平距離に対する比）
