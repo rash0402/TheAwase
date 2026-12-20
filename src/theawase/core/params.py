@@ -183,11 +183,11 @@ class LineParams:
     # --- 拡張 ---
     tippet_upper_length: float = P(0.35, "m", status="ext")  # 上バリス（2本バリ）
     main_break: float = P(19.6, "N", status="placeholder")
-    air_length: float = P(3.30, "m", status="ext")  # 竿先〜ウキトップの自然長
+    air_length: float = P(2.60, "m", status="ext")  # 竿先〜ウキ足の直線距離の基準（初期配置: 直線距離 = initial_slack_ratio × これ）
     float_to_sinker: float = P(0.80, "m", status="ext")  # ウキ足〜オモリ（≒タナ）
     initial_slack_ratio: float = P(0.97, "-", status="ext")  # 初期配置: 竿先〜トップ距離 / 自然長
     # --- 沈む道糸（多リンク、core/mainline.py） ---
-    main_line_model: str = P("straight", "-", status="ext")  # straight=一直線の片側ばね（従来）, sinking=沈む多リンク
+    main_line_model: str = P("sinking", "-", status="ext")  # straight=一直線の片側ばね（従来）, sinking=沈む多リンク
     main_density: float = P(1140.0, "kg/m^3", status="standard")  # ナイロン
     main_links: int = P(16, "-", status="ext")  # 竿先〜ウキ足の区間数
     main_tangent_drag_coeff: float = P(0.02, "-", status="placeholder")  # 軸方向の摩擦抗力係数
@@ -196,8 +196,8 @@ class LineParams:
     main_cd_coeff: float = P(4.4123, "-", status="lit")
     main_cd_exponent: float = P(-0.2027, "-", status="lit")
     main_added_mass_coeff: float = P(1.0, "-", status="standard")  # 円柱の法線方向の付加質量係数
-    main_sink_depth: float = P(0.30, "m", status="placeholder")  # 初期配置で沈めた道糸の最深部の水深（道糸を沈める）
-    main_sink_span: float = P(0.35, "-", status="placeholder")  # 最深部の位置（ウキ足から竿先までの水平距離に対する比）
+    main_sink_depth: float = P(0.20, "m", status="placeholder")  # 初期配置で沈めた道糸の最深部の水深（道糸を沈める）
+    main_sink_span: float = P(0.5, "-", status="placeholder")  # 最深部の位置（ウキ足から竿先までの水平距離に対する比）
     main_entry_span: float = P(0.15, "-", status="placeholder")  # 水面に出る点の位置（竿先からの水平距離の比）
     sinker_density: float = P(11340.0, "kg/m^3", status="standard")
     sinker_drag_shape_factor: float = P(1.5, "-", status="placeholder")
@@ -212,8 +212,8 @@ class RodParams:
     zeta: float = P(0.05, "-", status="placeholder")
     # --- 拡張 ---
     prbm_gamma: float = P(0.85, "-", status="lit")  # 擬似剛体モデルの特性半径係数（Howell 2001）
-    pivot: tuple[float, float] = P((0.0, 1.0), "m", status="ext")
-    angle: float = P(0.1745, "rad", status="ext")  # 初期仰角（10°）
+    pivot: tuple[float, float] = P((0.0, 0.5), "m", status="ext")  # 竿掛けの位置
+    angle: float = P(-0.167, "rad", status="empirical")  # 初期仰角。穂先が水深約 10 cm に入る（穂先は 10 cm 以上沈める、両うどんのヘラブナ釣り 2022）
 
 
 @dataclass(frozen=True)

@@ -150,7 +150,7 @@ class World:
         # 沈んだ道糸がウキ足を下へ引く力（エサ無しのトップの出は道糸を張った状態で合わせる）
         self.main_attach_s = min(max(p.float.main_line_attach, 0.0), self.float.total_length)
         self.sinking_line = p.line.main_line_model == "sinking"
-        self.line_load = self._estimate_line_load(exp_unbaited) if self.sinking_line else 0.0
+        self.line_load = self._estimate_line_load() if self.sinking_line else 0.0
         if p.line.sinker_mass is None:
             m_s = rig_design.sinker_mass_for_exposure(self.float, exp_unbaited, p.hook, 2, p.line, env,
                                                       line_load=self.line_load)
@@ -326,23 +326,17 @@ class World:
         line.place(path)
         return line
 
-    def _estimate_line_load(self, exposure: float) -> float:
-        """両端を固定して道糸だけを 2 秒なじませ（最後の 0.5 秒の平均）、ウキ足を下へ引く力 [N] を求める（オモリ合わせ用）。"""
-        L = self.params.line
-        rod_tip = self.rod.tip()
-        foot_y = exposure - (self.float.total_length - self.main_attach_s)
-        dy = rod_tip[1] - (foot_y + self.float.total_length - self.main_attach_s)
-        dist = L.initial_slack_ratio * L.air_length
-        foot = np.array([rod_tip[0] + math.sqrt(max(dist * dist - dy * dy, 0.0)), foot_y])
-        line = self._make_main_line(foot, rod_tip)
-        zero = np.zeros(2)
-        fy = []
-        for k in range(1000):
-            f_foot, _ = line.prepare(foot, zero, rod_tip, zero)
-            line.integrate(0.002)
-            if k >= 750:
-                fy.append(-float(f_foot[1]))
-        return max(0.0, float(np.mean(fy)))
+    def _estimate_line_load(self) -> float:
+        """沈んだ道糸がウキ足を下へ引く力の目安 [N]（オモリ合わせ用）: ウキ側の端の区間の半分の水中重量。
+
+        たるんだ道糸は手前へ寄るウキと一緒に形を変え、ウキ足に掛かる下向きの力はこの程度に落ち着く
+        （両端を固定して道糸だけなじませると約 10 倍の値になり、投入直後にウキが 1 目盛りほど浮き上がっていた）。
+        """
+        L, env = self.params.line, self.params.env
+        area = math.pi * (0.5 * L.main_diameter) ** 2
+        path_len = L.air_length  # 区間長の目安
+        l0 = path_len / max(L.main_links, 1)
+        return 0.5 * l0 * (L.main_density - env.rho_w) * area * env.g
 
     def _substeps(self, dt: float) -> int:
         m_fl = self.float.axial_mass

@@ -34,6 +34,8 @@ theawase-sim --seconds 30   # ヘッドレス実行
 
 - `world.World` が全要素を保持し、`step()` で 1 刻み（既定 1 ms）進める。全要素の力を先に計算し、
   半陰的オイラー法で同時に積分する。最も硬い糸の ω·dt が閾値を超えると自動でサブステップ分割。
+- 道糸（竿先〜ウキ足）は `mainline.SinkingLine`: 沈む多リンク（見かけ重量・付加質量・Re 依存の Morison 抗力）を後退オイラーで積分。
+  既定の構えは穂先を水深約 10 cm に入れる。`line.main_line_model: straight` で従来の一直線の片側ばねに戻せる。
 - 口内のハリと組織の接触は `hooking.GeometricPunctureMouth` が `dt_strike`（0.1 ms）で解く。
 - `simulator.Simulator` は描画フレームと物理刻みを分離し、手元入力をフレーム間で線形補間する。
 - 差し替え点: 行動層（`World(brain_factory=...)`）、口内・フッキング（`mouth_factory=...`）、吸い込み（`Fish(suction=...)`）。

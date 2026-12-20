@@ -47,7 +47,7 @@ HELP_LINES = [
 class DemoBot:
     """動作確認用の自動アワセ（--demo）。魚がエサを吸い込んだら少し待って竿を立てる。"""
 
-    def __init__(self, delay: float = 0.15, d_angle: float = 0.14, duration: float = 0.08):
+    def __init__(self, delay: float = 0.15, d_angle: float = 0.3, duration: float = 0.15):
         self.delay, self.d_angle, self.duration = delay, d_angle, duration
         self.t_cap = None
         self.t_lift = None
