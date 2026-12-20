@@ -57,7 +57,7 @@ def test_v5_sawari_from_nibbles_is_small():
     小吸引がないとき、品定め中のウキはエサの溶解によるゆっくりした戻りしか示さない。
     """
     amps = []
-    for seed in (0, 1, 4):
+    for seed in range(6):
         w = _inspect_world(seed)
         ts, ys = [], []
         for _ in range(6000):
@@ -65,10 +65,10 @@ def test_v5_sawari_from_nibbles_is_small():
             ts.append(w.t)
             ys.append(w.float.top_point()[1])
         ts, ys = np.array(ts), np.array(ys)
-        if any(e.kind == "capture" for e in w.events):
-            continue
+        caps = [e.t for e in w.events if e.kind == "capture"]
         for e in w.events:
-            if e.kind != "nibble":
+            # 小吸引でエサごと口に入った場合（サワリから食った）は、その後の動きはアタリなので除く
+            if e.kind != "nibble" or any(e.t <= c <= e.t + 0.4 for c in caps) or any(c < e.t for c in caps):
                 continue
             i = int(np.searchsorted(ts, e.t))
             base = ys[max(i - 50, 0):i].mean()
@@ -147,3 +147,65 @@ def test_alarm_carries_over_as_uwazuri():
     assert w2.fish[0].home[1] == pytest.approx(w0.fish[0].home[1] + nxt.rise)
     assert w2.fish[0].brain.caution > w0.fish[0].brain.caution
     assert isinstance(FishMood().recovered(0.5), FishMood)
+
+
+def _obs(t, target_speed, busy=False):
+    from theawase.core.fish.behavior import FishObservation
+    return FishObservation(
+        t=t, pos=np.array([-0.2, 0.0]), vel=np.zeros(2), psi=0.0, mouth=np.array([-0.035, 0.0]),
+        target=np.zeros(2), scent=1.0, holding=False, held_tension=0.0, suction_busy=busy,
+        captured=False, hooked=False, home=np.array([-0.5, 0.0]), target_speed=target_speed,
+    )
+
+
+def test_lure_shortens_inspection():
+    """誘い: 品定め中にエサがゆっくり動くと、一拍（lure_delay）おいて吸い込みに移る［経験則］。"""
+    p = CoreParams().override({"behavior": {"lure_response": 1.0, "hunger": 1.0, "nibble_rate": 0.0}})
+    bp = p.behavior
+    b = HeraBrain(bp, p.hold, np.random.default_rng(0), water_temp=20.0)
+    b.force_state(HeraState.INSPECT, 100.0)
+    dt = 0.001
+    t = 0.0
+    for _ in range(200):  # 静止したエサ: 品定めのまま
+        t += dt
+        b.decide(_obs(t, 0.0), dt)
+    assert b.state is HeraState.INSPECT
+    b.decide(_obs(t + dt, 0.05), dt)  # 誘いでエサが 5 cm/s で動いた
+    t += dt
+    n = 0
+    while b.state is HeraState.INSPECT and n < 2000:
+        t += dt
+        n += 1
+        b.decide(_obs(t, 0.0), dt)
+    assert b.state is HeraState.STRIKE
+    assert n * dt == pytest.approx(bp.lure_delay, abs=0.01)
+
+
+def test_lure_ignores_fast_jerk_and_own_suction():
+    p = CoreParams().override({"behavior": {"lure_response": 1.0, "hunger": 1.0, "nibble_rate": 0.0}})
+    b = HeraBrain(p.behavior, p.hold, np.random.default_rng(0), water_temp=20.0)
+    b.force_state(HeraState.INSPECT, 100.0)
+    b.decide(_obs(0.001, 0.05, busy=True), 0.001)  # 自分の吸い込み中
+    b.decide(_obs(0.002, 0.05), 0.001)  # 直後（0.5 s 以内）
+    assert b.duration == pytest.approx(100.0)
+    b.decide(_obs(1.0, p.behavior.spook_speed + 0.1), 0.001)  # 驚くほど速い動きは誘いではない
+    assert b.duration == pytest.approx(100.0)
+
+
+def test_atari_labeler_operational_definitions():
+    """文書 §8.2 の操作的定義でラベルが付く（合成した目盛りの時系列）。"""
+    from theawase.core.atari import label_series
+
+    dt = 0.005
+    ts = np.arange(0.0, 6.0, dt)
+    h = np.full_like(ts, 10.0)
+    h[(ts > 1.0) & (ts < 1.5)] += 0.3 * np.sin(2 * np.pi * 4 * ts[(ts > 1.0) & (ts < 1.5)])  # サワリ
+    m = (ts >= 2.0) & (ts < 2.5)
+    h[m] = 10.0 - np.minimum((ts[m] - 2.0) / 0.1, 1.5)  # 0.1 s で 1.5 目盛り沈む → ツン
+    m = (ts >= 3.0) & (ts < 3.6)
+    h[m] = 14.5  # エサ落ち（13）を 1.5 目盛り超える → 食い上げ
+    h[(ts >= 4.5) & (ts < 4.8)] = 0.0  # 水没 → 消し込み
+    labels = [e.label for e in label_series(ts, h, h0=13.0)]
+    for lab in ("sawari", "tsun", "kuiage", "keshikomi"):
+        assert lab in labels
+    assert labels.index("sawari") < labels.index("tsun") < labels.index("kuiage") < labels.index("keshikomi")

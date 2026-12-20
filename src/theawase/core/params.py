@@ -301,6 +301,13 @@ class BehaviorParams:
     spook_speed: float = P(0.3, "m/s", status="placeholder")  # 魚の口から spook_radius 以内でエサがこれより速く動くと驚く
     spook_radius: float = P(0.15, "m", status="placeholder")
     mood_recovery: float = P(0.3, "-", status="placeholder")  # 1 投ごとに警戒・浮きが元へ戻る割合
+    # 回頭（ピッチ）の速さの上限。逃走以外の全状態で体軸角の指令をこの速さで動かす（0 で無制限）
+    max_turn_rate: float = P(1.0, "rad/s", status="placeholder")
+    # 誘い（竿でウキを 1〜2 目盛り沈めて戻す）: 品定め中にエサが lure_speed_min〜spook_speed で動くと、
+    # 確率 lure_response·a で品定めを切り上げ、lure_delay 後に吸い込む（誘いの一拍後のチクッ: マルキユー基本テクニック 15）
+    lure_speed_min: float = P(0.01, "m/s", status="placeholder")
+    lure_response: float = P(0.7, "-", status="placeholder")
+    lure_delay: float = P(0.4, "s", status="empirical")
 
 
 @dataclass(frozen=True)

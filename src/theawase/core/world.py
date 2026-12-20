@@ -372,6 +372,7 @@ class World:
                 mouth=f.body.mouth(), target=None if target is None else target.pos.copy(),
                 scent=self.scent_at(f.body.mouth()), holding=f.held is not None, held_tension=held_t,
                 suction_busy=f.suction.busy, captured=f.held is not None, hooked=f.hooked, home=f.home,
+                target_speed=0.0 if target is None else float(math.hypot(*target.vel)),
             )
             cmd = f.brain.decide(obs, h)
             f.last_command = cmd
@@ -530,7 +531,8 @@ class World:
                     b.holder = f
                     f.held = b
                     f.mouth_state = self.mouth_model.capture(b, s2, f.rng if hasattr(f, "rng") else self.rng)
-                    f.mouth_state.depth = max(-s1, f.mouth_state.depth)
+                    # 糸の経路長が取り込みの瞬間に跳ばないよう、エサ中心は実際の位置（口裂面のすぐ内側）から始める
+                    f.mouth_state.depth = max(-s1, 1e-4)
                     rel = b.vel - f.body.point_velocity(f.body.mouth())
                     f.mouth_state.depth_rate = max(0.0, -float(rel @ f.body.axis()))
                     self._emit("capture", fish=f.name, bait=b.name, gape=g)

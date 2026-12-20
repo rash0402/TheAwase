@@ -61,6 +61,7 @@ class FishObservation:
     captured: bool  # 直近の吸い込みで捕捉したか
     hooked: bool
     home: np.ndarray
+    target_speed: float = 0.0  # 狙うエサの速さ [m/s]（誘いの検出に使う）
 
 
 class FishBrain(Protocol):
@@ -139,6 +140,8 @@ class HeraBrain:
         self.alarms = 0  # この投で驚いた回数
         self.nibble_target: np.ndarray | None = None
         self.nibble_timer = 0.0
+        self.psi_cmd: float | None = None  # 回頭の速さを制限した体軸角の指令
+        self.lure_ready_at = -1.0  # 次に誘いへ反応できる時刻（同じ誘いで何度も反応しない）
         self.hold = hold
         self.spit_decided_at: float | None = None
         self.rng = rng
@@ -207,8 +210,27 @@ class HeraBrain:
     def force_state(self, state: HeraState, duration: float = 0.0) -> None:
         """テスト・シナリオ用に状態を強制する。"""
         self._goto(state, duration)
+        self.psi_cmd = None
 
     def decide(self, obs: FishObservation, dt: float) -> FishCommand:
+        """状態遷移と指令。体軸角の指令は、逃走以外では回頭の速さ max_turn_rate で滑らかにする。
+
+        ヘラブナはゆっくり姿勢を変える。指令角を段階的に変えると、口（重心から約 0.18 m 前）が
+        首振りで 0.4 m/s 近くまで振られ、たるんだハリスが一気に張ってエサからハリが抜ける。
+        """
+        cmd = self._decide(obs, dt)
+        if self.state is HeraState.FLEE or self.p.max_turn_rate <= 0.0:
+            self.psi_cmd = cmd.psi_des
+            return cmd
+        if self.psi_cmd is None:
+            self.psi_cmd = obs.psi
+        err = math.atan2(math.sin(cmd.psi_des - self.psi_cmd), math.cos(cmd.psi_des - self.psi_cmd))
+        step = self.p.max_turn_rate * dt
+        self.psi_cmd += min(max(err, -step), step)
+        cmd.psi_des = self.psi_cmd
+        return cmd
+
+    def _decide(self, obs: FishObservation, dt: float) -> FishCommand:
         p = self.p
         self.timer += dt
         self.cooldown = max(0.0, self.cooldown - dt)
@@ -284,6 +306,13 @@ class HeraBrain:
                     strike_now = not obs.suction_busy
                     self.nibble_target = None
             v = (target - obs.mouth) * 4.0
+            # 誘い: エサがゆっくり動く（驚くほど速くはない）と、品定めを切り上げて一拍おいて吸い込む［経験則 E3］
+            if obs.suction_busy:  # 自分の小吸引でエサが動いた直後は誘いと見なさない
+                self.lure_ready_at = max(self.lure_ready_at, obs.t + 0.5)
+            if (p.lure_speed_min < obs.target_speed < p.spook_speed and obs.t >= self.lure_ready_at):
+                self.lure_ready_at = obs.t + 1.0
+                if self.rng.random() < p.lure_response * self.activity:
+                    self.duration = min(self.duration, self.timer + p.lure_delay)
             if self.timer >= self.duration and not obs.suction_busy and not strike_now:
                 self._goto(HeraState.STRIKE)
                 self.strike_started = False

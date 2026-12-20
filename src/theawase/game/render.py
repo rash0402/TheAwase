@@ -422,7 +422,9 @@ STATE_COLOR = {
     "保持": (250, 90, 60), "吐き出し": (180, 120, 200), "離脱": (140, 150, 170), "逃走": (120, 130, 200),
 }
 
-PHASE_TEXT = {"inserted": "口内", "contact": "接触", "cutting": "刺入中", "embedded": "貫通"}
+# 口内のハリの段階（core.hooking.HookPhase の値）。embedded は「ハリがエサの中にあり、エサごと口内」の意味
+PHASE_TEXT = {"embedded": "エサごと口内", "sliding": "ハリが移動中", "deform": "ハリ先が接触",
+              "cutting": "刺入中", "seated": "刺さった"}
 
 
 def _fish_outline(length: float, depth: float) -> list[tuple[float, float]]:

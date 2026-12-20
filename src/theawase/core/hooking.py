@@ -184,6 +184,33 @@ class GeometricPunctureMouth:
         return _unit(cos_a * np.array([1.0, 0.0, 0.0]) + sin_a * n_ell)
 
     @staticmethod
+    def line_end(mouth: np.ndarray, v_mouth: np.ndarray, e1: np.ndarray, e2: np.ndarray, mc: "MouthContents",
+                 gape: float, sinker_pos: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """口内のエサから出るハリスの、張力計算用の仮想端点（位置・速度）を返す。
+
+        糸は口裂（中心 mouth、口軸 e1 に垂直な幅 G の開口）を通る最短経路
+            L = |a − eye| + |sinker − a|,   a = mouth + η e2,  |η| ≤ G/2
+        をとる。η は、オモリを口裂面で折り返した点と目を結ぶ直線が口裂面と交わる位置
+        （鏡像法）を開口幅で切ったもので、オモリが口の前でも後ろでも連続に変わる。
+        目→オモリの直線距離を使うと、オモリが口の後ろ側にあるとき（魚が頭を下げて潜る・離れる）
+        エサが口裂へ向かうほど糸が伸びることになり、張力が暴走する。
+        仮想端点は a からオモリと反対向きに |a − eye| 離れた点（糸の全長が L になる）。
+        速度は a を口と一緒に動く点として求める（L は η について最小なので一次の誤差がない）。
+        """
+        eye = mouth - mc.depth * e1 + mc.lateral * e2
+        rel = sinker_pos - mouth
+        s1, s2 = float(rel @ e1), float(rel @ e2)
+        d = max(mc.depth, 1e-6)
+        eta = mc.lateral + (s2 - mc.lateral) * d / (d + abs(s1))
+        eta = min(max(eta, -0.5 * gape), 0.5 * gape)
+        a = mouth + eta * e2
+        r1 = a - eye
+        l1 = math.hypot(r1[0], r1[1])
+        l1_dot = mc.depth_rate * float(e1 @ r1) / l1 if l1 > 1e-12 else mc.depth_rate
+        u = _unit(sinker_pos - a)
+        return a - u * l1, v_mouth - u * l1_dot
+
+    @staticmethod
     def ellipse_index(c: np.ndarray, gape: float, width: float) -> float:
         return (c[1] / (0.5 * gape)) ** 2 + (c[2] / (0.5 * width)) ** 2
 
@@ -202,9 +229,9 @@ class GeometricPunctureMouth:
         mouth = body.mouth()
         v_mouth = body.point_velocity(mouth)
         b = mc.bait
-        eye = mouth - mc.depth * e1 + mc.lateral * e2
-        eye_v = v_mouth - mc.depth_rate * e1
-        f_sinker = tether.force_on_a(sinker_pos, sinker_vel, eye, eye_v)
+        # ハリスは口裂を通って口の外へ出る（経路の扱いは line_end）
+        vend, vend_v = self.line_end(mouth, v_mouth, e1, e2, mc, suction.gape(), sinker_pos)
+        f_sinker = tether.force_on_a(sinker_pos, sinker_vel, vend, vend_v)
         t_mag = tether.tension
         mc.peak_tension = max(mc.peak_tension, t_mag)
 
@@ -249,9 +276,9 @@ class GeometricPunctureMouth:
             for k in range(1, n_sub + 1):
                 tau = k * h
                 sp = sinker_pos + sinker_vel * tau
-                dvec = sp - (eye + eye_v * tau)
+                dvec = sp - (vend + vend_v * tau)
                 d = math.hypot(dvec[0], dvec[1])
-                rate = float((sinker_vel - eye_v) @ (dvec / d)) if d > 1e-12 else 0.0
+                rate = float((sinker_vel - vend_v) @ (dvec / d)) if d > 1e-12 else 0.0
                 if tether.tension_from(d, rate) > b.bait_p.hook_hold_force:
                     mc.phase = HookPhase.SLIDING
                     mc.eye = np.array([-mc.depth, mc.lateral, 0.0])
