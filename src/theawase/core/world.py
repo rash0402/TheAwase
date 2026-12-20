@@ -299,6 +299,12 @@ class World:
             handler()
         self._emit("alarm", fish=f.name, reason=reason)
 
+    def set_activity(self, activity: float | None) -> None:
+        """魚の活性 a ∈ [0, 1] を外から与える（ゲーム画面の活性バー）。None で空腹度 × 水温係数に戻す。"""
+        for f in self.fish:
+            if hasattr(f.brain, "activity_override"):
+                f.brain.activity_override = None if activity is None else min(max(float(activity), 0.0), 1.0)
+
     def mood_out(self) -> FishMood:
         """この投の終わりの魚の状態（次の投へ持ち越す）。空振り等の回数だけ泳層が浮く。"""
         bp = self.params.behavior
@@ -423,8 +429,12 @@ class World:
             f.last_command = cmd
             commands[f.name] = cmd
             if cmd.strike and f.held is None and not f.hooked:
-                if f.suction.strike(cmd.strike_scale) and cmd.strike_scale < 1.0:
-                    self._emit("nibble", fish=f.name, scale=cmd.strike_scale)
+                gape_scale = 1.0 if cmd.strike_kind == "take" else None  # 本吸い込みは弱く吸うときも口は大きく開ける
+                if f.suction.strike(cmd.strike_scale, gape_scale):
+                    if cmd.strike_kind != "take":
+                        self._emit(cmd.strike_kind, fish=f.name, scale=cmd.strike_scale)
+                    elif cmd.strike_scale < 1.0:
+                        self._emit("gentle_take", fish=f.name, scale=cmd.strike_scale)
             if cmd.swallow and f.held is not None and not f.hooked and f.mouth_state is not None:
                 mc = f.mouth_state
                 if mc.phase is HookPhase.EMBEDDED and not mc.swallowed:

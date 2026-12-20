@@ -59,7 +59,9 @@ def test_v7_timing_orders_outcomes():
     assert res["early"]["hooked"] <= n // 4 and res["early"]["slipped"] >= n - 3
     assert res["early"]["hooked"] < res["good"]["hooked"]
     assert res["good"]["hooked"] >= n // 2 + 1
-    assert res["late"]["miss"] >= n - 1 and res["late"]["hooked"] == 0
+    # 遅すぎ（1.5 s）はほぼ空振り。刻み（咥えたまま長く処理する、2026-12-20 追加）で保持が延びた魚には
+    # まだ掛かりうるので、口掛かりは 1 回まで許す（10 シード中 1 回）
+    assert res["late"]["miss"] >= n - 1 and res["late"]["hooked"] <= 1
 
 
 @pytest.mark.slow

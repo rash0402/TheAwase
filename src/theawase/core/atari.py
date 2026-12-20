@@ -6,7 +6,11 @@
     ツン        window_tsun 秒以内に tsun_marks 目盛り以上沈む
     消し込み    トップの先端が水面下に入る（h ≤ 0。exposure_marks は水没で 0 に張り付く）
     食い上げ    h > h0 + kuiage_margin（h0 はエサ落ち目盛り）
+    ムズッ      muzu_window 秒以内に muzu_marks 目盛り以上沈み、どの window_tsun 秒でも muzu_sharp 目盛り未満（押さえるような沈み）
+    刻み        kizami_step 目盛り以上の小さな段（kizami_step_time 秒以内の沈み）が kizami_window 秒に kizami_count 回以上
     サワリ      上のどれにも当たらず、sawari_window 秒の h の振れ幅が sawari_marks 以上
+
+ムズッと刻みは、直前 after_tsun 秒にツン・消し込みがあれば出さない（ツンの後の沈み続けと区別する）。
 
 しきい値はすべて仮置き（文書 §8.2）。同じ型が続くあいだは 1 回だけ数える（不応期 refractory）。
 """
@@ -25,6 +29,15 @@ class AtariThresholds:
     sawari_window: float = 0.5  # [s]
     sawari_marks: float = 0.2  # 0.2 目盛り = 2 mm（目盛り 1 cm のとき）
     refractory: float = 0.4  # [s]
+    muzu_window: float = 0.4  # [s]
+    muzu_marks: float = 0.5
+    muzu_sharp: float = 0.8  # window_tsun 秒での沈みがこれ以上なら、ムズッではなく小さなツン（チク）とみなす
+    kizami_step: float = 0.2  # [目盛り]
+    kizami_step_time: float = 0.1  # [s]
+    kizami_gap: float = 0.15  # [s] 段と段の最小間隔
+    kizami_window: float = 1.5  # [s]
+    kizami_count: int = 3
+    after_tsun: float = 1.0  # [s]
 
 
 @dataclass
@@ -38,7 +51,7 @@ class AtariEvent:
         return LABELS_JA[self.label]
 
 
-LABELS_JA = {"tsun": "ツン", "keshikomi": "消し込み", "kuiage": "食い上げ", "sawari": "サワリ"}
+LABELS_JA = {"tsun": "ツン", "keshikomi": "消し込み", "kuiage": "食い上げ", "muzu": "ムズッ", "kizami": "刻み", "sawari": "サワリ"}
 
 
 class AtariLabeler:
@@ -51,6 +64,8 @@ class AtariLabeler:
         self.hist: collections.deque[tuple[float, float]] = collections.deque()
         self.events: list[AtariEvent] = []
         self._last: dict[str, float] = {}
+        self._steps: collections.deque[float] = collections.deque()  # 刻みの段の時刻
+        self._muzu_pending: tuple[float, float] | None = None  # ツンにならないか window_tsun 秒待つ (t, h)
 
     def _emit(self, t: float, label: str, h: float) -> AtariEvent | None:
         if t - self._last.get(label, -1e9) < self.th.refractory:
@@ -64,21 +79,46 @@ class AtariLabeler:
     def feed(self, t: float, h: float) -> AtariEvent | None:
         th = self.th
         self.hist.append((t, h))
-        keep = max(th.window_tsun, th.sawari_window)
+        keep = max(th.window_tsun, th.sawari_window, th.muzu_window + th.window_tsun, th.kizami_step_time)
         while self.hist and self.hist[0][0] < t - keep:
             self.hist.popleft()
         if t < self.settle:
             return None
         if h <= 0.0:
+            self._muzu_pending = None
             return self._emit(t, "keshikomi", h)
         recent = [hh for tt, hh in self.hist if tt >= t - th.window_tsun]
         if max(recent) - h >= th.tsun_marks:
+            self._muzu_pending = None  # 沈み始めはツンの途中だった
             return self._emit(t, "tsun", h)
+        if self._muzu_pending is not None and t - self._muzu_pending[0] >= th.window_tsun:
+            tm, hm = self._muzu_pending
+            self._muzu_pending = None
+            # 沈みの途中に鋭い区間があれば、押さえるような沈みではない（小さなツン）
+            pts = [(tt, hh) for tt, hh in self.hist if tt >= t - th.muzu_window]
+            sharp = max((max(h2 for t2, h2 in pts if t1 - th.window_tsun <= t2 <= t1) - h1 for t1, h1 in pts), default=0.0)
+            if sharp < th.muzu_sharp:
+                return self._emit(tm, "muzu", hm)
         if self.h0 is not None and h > self.h0 + th.kuiage_margin:
             return self._emit(t, "kuiage", h)
+        quiet = all(t - self._last.get(k, -1e9) >= th.after_tsun for k in ("tsun", "keshikomi"))
+        # 刻みの段: kizami_step_time 秒以内に kizami_step 目盛り以上沈んだ時刻を数える
+        step_win = [hh for tt, hh in self.hist if tt >= t - th.kizami_step_time]
+        if max(step_win) - h >= th.kizami_step and (not self._steps or t - self._steps[-1] >= th.kizami_gap):
+            self._steps.append(t)
+        while self._steps and self._steps[0] < t - th.kizami_window:
+            self._steps.popleft()
+        if quiet and len(self._steps) >= th.kizami_count and t - self._last.get("kizami", -1e9) >= th.kizami_window:
+            self._steps.clear()
+            return self._emit(t, "kizami", h)
+        muzu_win = [hh for tt, hh in self.hist if tt >= t - th.muzu_window]
+        if (quiet and self._muzu_pending is None and max(muzu_win) - h >= th.muzu_marks
+                and t - self._last.get("kizami", -1e9) >= th.refractory and t - self._last.get("muzu", -1e9) >= th.refractory):
+            self._muzu_pending = (t, h)
+            return None
         hs = [hh for _, hh in self.hist]
         if max(hs) - min(hs) >= th.sawari_marks and all(
-            t - self._last.get(k, -1e9) >= th.refractory for k in ("tsun", "keshikomi", "kuiage")
+            t - self._last.get(k, -1e9) >= th.refractory for k in ("tsun", "keshikomi", "kuiage", "muzu", "kizami")
         ):
             return self._emit(t, "sawari", h)
         return None

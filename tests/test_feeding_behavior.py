@@ -211,3 +211,71 @@ def test_atari_labeler_operational_definitions():
     for lab in ("sawari", "tsun", "kuiage", "keshikomi"):
         assert lab in labels
     assert labels.index("sawari") < labels.index("tsun") < labels.index("kuiage") < labels.index("keshikomi")
+
+
+def test_atari_labeler_muzu_and_kizami():
+    """ムズッ（押さえるような沈み）と刻み（小刻みな段）の操作的定義（合成した目盛りの時系列）。"""
+    from theawase.core.atari import label_series
+
+    dt = 0.005
+    ts = np.arange(0.0, 12.0, dt)
+    h = np.full_like(ts, 10.0)
+    m = (ts >= 1.5) & (ts < 3.0)
+    h[m] = 10.0 - np.minimum((ts[m] - 1.5) / 0.4, 1.0) * 0.8  # 0.4 s で 0.8 目盛り → ムズッ
+    h[ts >= 3.0] = 10.0
+    for k in range(4):  # 0.4 s おきに 0.05 s で 0.3 目盛りずつ沈む段 → 刻み
+        m = ts >= 5.0 + 0.4 * k
+        h[m] -= np.minimum((ts[m] - (5.0 + 0.4 * k)) / 0.05, 1.0) * 0.3
+    h[ts >= 7.5] = 10.0
+    m = (ts >= 9.0) & (ts < 9.6)
+    h[m] = 10.0 - np.minimum((ts[m] - 9.0) / 0.1, 1.5)  # 鋭い 1.5 目盛り → ツン（ムズッではない）
+    ev = label_series(ts, h, h0=13.0)
+    lab = [(e.label, e.t) for e in ev if e.label != "sawari"]
+    assert any(name == "muzu" and 1.5 <= t <= 2.2 for name, t in lab)
+    assert any(name == "kizami" and 5.0 <= t <= 6.6 for name, t in lab)
+    assert any(name == "tsun" and 9.0 <= t <= 9.2 for name, t in lab)
+    assert not any(name == "muzu" and t >= 8.9 for name, t in lab)
+    assert not any(name == "tsun" and t < 8.9 for name, t in lab)
+
+
+def test_activity_override_from_world_and_session():
+    """活性は外から 1 つの値で与えられ（ゲームの活性バー）、行動層の活性 a として使われる。"""
+    from theawase.game.session import GameSession
+
+    w = World(CoreParams())
+    a0 = w.fish[0].brain.activity
+    w.set_activity(0.9)
+    assert w.fish[0].brain.activity == pytest.approx(0.9)
+    w.set_activity(None)
+    assert w.fish[0].brain.activity == pytest.approx(a0)
+    s = GameSession(seed=0)
+    assert s.set_activity(1.7) == 1.0
+    assert s.world.fish[0].brain.activity == pytest.approx(1.0)
+    s.recast()
+    assert s.world.fish[0].brain.activity == pytest.approx(1.0)  # 次の投にも持ち越す
+
+
+@pytest.mark.slow
+def test_muzu_gentle_take_sinks_float_slowly():
+    """ムズッ: 活性が低いと弱く吸い込み、エサは口に残ったまま、ウキはツンより遅く小さく沈む。"""
+    held, drops = 0, []
+    for seed in (2, 3, 5, 8):  # 自然な寄り（投入から）。品定めの後に吸い込み方が決まる
+        p = CoreParams().override({"sim": {"seed": seed}, "behavior": {"muzu_prob": 10.0, "kizami_prob": 0.0}})
+        w = World(p, start="cast")
+        w.set_activity(0.3)  # muzu_prob·(1 − a) > 1 なので本吸い込みは必ず弱い
+        ts, hs = [], []
+        while w.t < 16.0 and not any(e.kind == "capture" and w.t > e.t + 0.3 for e in w.events):
+            w.step(0.001)
+            ts.append(w.t)
+            hs.append(w.float.exposure_marks())
+        cap = next((e.t for e in w.events if e.kind == "capture"), None)
+        if cap is None:
+            continue
+        assert any(e.kind == "gentle_take" and cap - 0.3 <= e.t <= cap for e in w.events)
+        if not any(e.kind == "slipped" and e.t < cap + 0.2 for e in w.events):
+            held += 1
+        ts, hs = np.array(ts), np.array(hs)
+        base = hs[(ts > cap - 0.1) & (ts <= cap)].mean()
+        drops.append(base - hs[(ts > cap) & (ts <= cap + 0.15)].min())
+    assert len(drops) >= 3 and held >= 3
+    assert np.median(drops) < 0.8  # 0.15 s での沈みはツン（1 目盛り以上）より小さい

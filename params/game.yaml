@@ -14,3 +14,7 @@ session:
   reset_tolerance: 0.06
   angle_min_offset: -0.15
   angle_max_offset: 1.0
+  # 魚の活性 a（0〜1）の初期値。ゲーム中は ↑↓ キーの活性バーで変えられる。
+  # 高いほど寄りが早く品定めが短く、食い上げ・消し込みが増える。低いほど弱く吸い込む「ムズッ」が増える（調査メモ §7.13）
+  activity: 0.5
+  activity_step: 0.1

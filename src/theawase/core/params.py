@@ -321,6 +321,23 @@ class BehaviorParams:
     lure_speed_min: float = P(0.01, "m/s", status="placeholder")
     lure_response: float = P(0.7, "-", status="placeholder")
     lure_delay: float = P(0.4, "s", status="empirical")
+    # --- 2026-12-20 追加: 刻み・ムズッ（docs/research/hera_feeding.md §7.13） ---
+    # ムズッ: 活性が低いと、確率 muzu_prob·(1 − a) で弱く吸い込む（口は大きく開け、流速だけ muzu_scale 倍）。
+    # エサが口の奥へ速く運ばれないので、ハリスがオモリを鋭く引かず、ウキは押さえるように小さく沈む
+    # （経験則: 決めアタリの「ムズッ」は半目盛り〜1目盛り、寒い時期・底釣りで多い）。
+    # 0.55 以下ではハリスの張力に負けてエサが口から抜ける（2026-12-20 の試行）
+    muzu_prob: float = P(0.6, "-", status="placeholder")
+    muzu_scale: float = P(0.65, "-", status="placeholder")
+    # 刻み: 取り込み後に「その場」を選んだとき、確率 kizami_prob で咥えたまま頭を小刻みに沈める
+    # （周期 1/kizami_rate のうち kizami_duty の間だけ kizami_speed で沈む）。保持は kizami_hold_factor 倍に延びる。
+    # ハリスが張ったまま魚が段々に沈むので、ウキが小刻みに沈む（経験則「刻み・もぐもぐ・押さえ込み」）。
+    # 周期はコイの口内処理での流れの反転周期 0.58 ± 0.12 s（Provini et al. 2022）から 1/0.58 ≈ 1.7 Hz とした。
+    # 口内処理の周期で頭も動くというのは仮定。頭の動きの大きさ・刻みの起きる確率は仮置き
+    kizami_prob: float = P(0.4, "-", status="placeholder")
+    kizami_rate: float = P(1.7, "1/s", status="derived")
+    kizami_duty: float = P(0.4, "-", status="placeholder")
+    kizami_speed: float = P(0.05, "m/s", status="placeholder")
+    kizami_hold_factor: float = P(3.0, "-", status="placeholder")
 
 
 @dataclass(frozen=True)

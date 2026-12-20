@@ -202,6 +202,13 @@ behavior:
   lure_speed_min: {value: 0.01, unit: m/s, status: placeholder}
   lure_response: {value: 0.7, unit: '-', status: placeholder}
   lure_delay: {value: 0.4, unit: s, status: empirical}
+  muzu_prob: {value: 0.6, unit: '-', status: placeholder}
+  muzu_scale: {value: 0.65, unit: '-', status: placeholder}
+  kizami_prob: {value: 0.4, unit: '-', status: placeholder}
+  kizami_rate: {value: 1.7, unit: 1/s, status: derived}
+  kizami_duty: {value: 0.4, unit: '-', status: placeholder}
+  kizami_speed: {value: 0.05, unit: m/s, status: placeholder}
+  kizami_hold_factor: {value: 3.0, unit: '-', status: placeholder}
 
 scent:
   diffusivity: {value: 0.0002, unit: m^2/s, status: placeholder}

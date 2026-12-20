@@ -44,6 +44,7 @@ class FishCommand:
     shake: bool = False  # 首振りで口の中のエサ・ハリを外す（吐き出しが一定時間うまくいかないとき）
     strike_scale: float = 1.0  # 吸い込みの強さ（1 = 本吸い込み、<1 = バラケ粒子の小吸引）
     swallow: bool = False  # 飲み込み（口内のエサとハリを口腔の奥へ運ぶ）
+    strike_kind: str = "take"  # take（本吸い込み）/ nibble（バラケ粒子の小吸引）
 
 
 @dataclass
@@ -156,6 +157,9 @@ class HeraBrain:
         self.short_retreat = False
         self.strike_started = False
         self.swallowed = False
+        self.activity_override: float | None = None  # ゲーム画面の活性バーなど、外から活性 a を与えるとき
+        self.take_scale = 1.0  # 次の本吸い込みの流速の比（ムズッなら muzu_scale）
+        self.kizami = False  # この保持で、咥えたまま小刻みに頭を沈めるか（刻み）
 
     @property
     def state_name(self) -> str:
@@ -173,7 +177,9 @@ class HeraBrain:
 
     @property
     def activity(self) -> float:
-        """活性 a ∈ [0, 1] = 空腹度 × 水温係数（文書 v0.2 §4.4 の a）。"""
+        """活性 a ∈ [0, 1] = 空腹度 × 水温係数（文書 v0.2 §4.4 の a）。外から与えられていればその値。"""
+        if self.activity_override is not None:
+            return min(max(self.activity_override, 0.0), 1.0)
         return min(max(self.p.hunger * self.temp_factor, 0.0), 1.0)
 
     def _speed(self, v: float) -> float:
@@ -201,6 +207,10 @@ class HeraBrain:
         probs = motion_probabilities(p.hold_motion_prior, self.activity, p.bottom_fishing,
                                      p.motion_k_activity, p.motion_k_bottom, p.activity_mean)
         self.style = MOTIONS[int(self.rng.choice(4, p=probs))]
+        # 刻み: その場で咥えたまま、頭を小刻みに沈めて口の中のエサを処理する（保持は長め）
+        self.kizami = self.style is HoldStyle.TSUN and bool(self.rng.random() < p.kizami_prob)
+        if self.kizami:
+            self.duration *= p.kizami_hold_factor
         self.rise_time = float(self.rng.exponential(p.kuiage_rise_time))
         self.spit_decided_at = None
         self.nibble_target = None
@@ -318,10 +328,13 @@ class HeraBrain:
             if self.timer >= self.duration and not obs.suction_busy and not strike_now:
                 self._goto(HeraState.STRIKE)
                 self.strike_started = False
+                # 活性が低いほど弱くゆっくり吸い込む（ムズッ）
+                muzu = self.rng.random() < p.muzu_prob * (1.0 - self.activity)
+                self.take_scale = p.muzu_scale if muzu else 1.0
                 self.nibble_target = None
             cmd = FishCommand(v, face)
             if strike_now:
-                cmd.strike, cmd.strike_scale = True, p.nibble_intensity
+                cmd.strike, cmd.strike_scale, cmd.strike_kind = True, p.nibble_intensity, "nibble"
             return cmd
 
         if st is HeraState.STRIKE:
@@ -331,7 +344,7 @@ class HeraBrain:
             if not self.strike_started:
                 # 吸い込み範囲（口径の 1〜2 倍）まで寄ってから吸い込む
                 if dist <= p.strike_distance or self.timer > 1.0:
-                    cmd.strike = True
+                    cmd.strike, cmd.strike_scale = True, self.take_scale
                     self.strike_started = True
                     self.timer = 0.0
                 return cmd
@@ -351,7 +364,12 @@ class HeraBrain:
                 self._goto(HeraState.RETREAT, p.retreat_time)
                 return FishCommand(np.zeros(2), level)
             hold_psi = limit_pitch(psi, facing, p.max_pitch_feed)
-            if self.style is HoldStyle.TSUN:
+            if self.style is HoldStyle.TSUN and self.kizami:
+                # 刻み: 周期 1/kizami_rate のうち kizami_duty の間だけ kizami_speed で沈み、残りは止まる
+                on = (self.timer * p.kizami_rate) % 1.0 < p.kizami_duty
+                v = np.array([0.0, -self._speed(p.kizami_speed) if on else 0.0])
+                psi_des = hold_psi
+            elif self.style is HoldStyle.TSUN:
                 v = np.array([0.0, -self._speed(p.hold_down_speed)])
                 psi_des = hold_psi
             elif self.style is HoldStyle.BACK:
