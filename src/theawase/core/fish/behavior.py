@@ -261,17 +261,19 @@ class HeraBrain:
                 self._goto(HeraState.APPROACH)
             return FishCommand(v, pitch_toward(v, facing, p.max_pitch_cruise))
 
-        if obs.target is None:
+        if obs.target is None and not obs.holding:
             self._goto(HeraState.CRUISE)
             return FishCommand(np.zeros(2), level)
 
-        to_bait = obs.target - obs.mouth
+        # 咥えている間は、残りのエサ（2 本バリのもう一方）を狙いにしない。狙いがなければ口の正面
+        bait_pt = obs.target if obs.target is not None else obs.mouth + np.array([math.cos(psi), math.sin(psi)]) * 1e-3
+        to_bait = bait_pt - obs.mouth
         dist = float(np.hypot(*to_bait))
         dir_b = to_bait / dist if dist > 1e-9 else np.array([math.cos(psi), math.sin(psi)])
         # エサへ頭を向けるが、向きは保ち仰角は制限する。エサは体軸の正面に来るように寄る
         face = limit_pitch(math.atan2(dir_b[1], dir_b[0]), facing, p.max_pitch_feed)
         e_face = np.array([math.cos(face), math.sin(face)])
-        station = obs.target - e_face * p.inspect_distance  # 口をここに置く
+        station = bait_pt - e_face * p.inspect_distance  # 口をここに置く
 
         if st is HeraState.APPROACH:
             err = station - obs.mouth
@@ -297,7 +299,7 @@ class HeraBrain:
                 if self.rng.random() < 1.0 - math.exp(-p.nibble_rate * self.activity * dt):
                     ang = float(self.rng.uniform(-0.5 * math.pi, 0.5 * math.pi))
                     d_out = -e_face * math.cos(ang) + normal * math.sin(ang)
-                    self.nibble_target = obs.target + p.nibble_reach * d_out
+                    self.nibble_target = bait_pt + p.nibble_reach * d_out
                     self.nibble_timer = 0.0
             if self.nibble_target is not None:
                 self.nibble_timer += dt
@@ -333,8 +335,12 @@ class HeraBrain:
                     self.strike_started = True
                     self.timer = 0.0
                 return cmd
-            if obs.holding and not obs.suction_busy:
-                return self._begin_hold(psi, facing)
+            if obs.holding:
+                # 取り込んだら寄りを止める。吸い込み流が続くあいだも、もう一方のエサへ向かって突っ込まない
+                # （以前は狙いが残りのエサに切り替わり、横ずれ補正で 0.3 m/s 超の突進になってウキを 5〜10 目盛り引き込んでいた）
+                if not obs.suction_busy:
+                    return self._begin_hold(psi, facing)
+                return FishCommand(np.zeros(2), limit_pitch(psi, facing, p.max_pitch_feed))
             if not obs.holding and not obs.suction_busy and self.timer > 0.02:
                 self.short_retreat = True
                 self._goto(HeraState.RETREAT, 0.2)
