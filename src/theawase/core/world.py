@@ -314,8 +314,10 @@ class World:
         L, env = self.params.line, self.params.env
         span = foot[0] - rod_tip[0]
         low = np.array([foot[0] - L.main_sink_span * span, -max(L.main_sink_depth, -foot[1] + 0.01)])
-        entry = np.array([rod_tip[0] + L.main_entry_span * span, 0.0])  # 竿寄りで水面に出る点
-        path = [np.asarray(foot, float), low, entry, np.asarray(rod_tip, float)]
+        path = [np.asarray(foot, float), low]
+        if rod_tip[1] > 0.0:  # 竿先が水面より上なら、竿寄りで水面に出る
+            path.append(np.array([rod_tip[0] + L.main_entry_span * span, 0.0]))
+        path.append(np.asarray(rod_tip, float))
         length = float(sum(np.linalg.norm(path[i + 1] - path[i]) for i in range(len(path) - 1)))
         line = SinkingLine("main", L.E, L.main_diameter, L.main_density, length, L.main_links,
                            L.damping_ratio, L.main_break, env.rho_w, env.g, L.normal_drag_coeff,
@@ -354,18 +356,25 @@ class World:
             w2 = max(w2, tether.stiffness * (1.0 / m_s + 1.0 / mb))
         return max(1, int(math.ceil(math.sqrt(w2) * dt / self.params.sim.max_omega_dt)))
 
-    def _morison(self, tether: Tether, va: np.ndarray, vb: np.ndarray, pa: np.ndarray, pb: np.ndarray) -> np.ndarray:
-        """水中の糸区間の法線抗力（Morison 型）。両端に半分ずつ配る値を返す。"""
+    def _morison(self, tether: Tether, va: np.ndarray, vb: np.ndarray, pa: np.ndarray, pb: np.ndarray
+                 ) -> tuple[np.ndarray, np.ndarray]:
+        """水中の糸区間の法線抗力（Morison 型）。区間の半分ずつを両端に持たせ、各端は自分の速度で抗力を受ける。
+
+        区間の平均速度で求めて両端に等分すると、片端だけが速く動くとき（アワセでウキが引かれるなど）、
+        止まっている側の端まで逆向きに押されてしまう（糸はたるんでいれば押せない）。
+        """
         d = pb - pa
         ln = math.hypot(d[0], d[1])
         if ln < 1e-9 or tether.broken:
-            return np.zeros(2)
+            return np.zeros(2), np.zeros(2)
         t = d / ln
-        v = 0.5 * (va + vb)
-        v_perp = v - (v @ t) * t
-        sp = math.hypot(v_perp[0], v_perp[1])
-        f = -0.5 * self.params.env.rho_w * self.params.line.normal_drag_coeff * tether.diameter * ln * sp * v_perp
-        return 0.5 * f
+        coef = -0.5 * self.params.env.rho_w * self.params.line.normal_drag_coeff * tether.diameter * 0.5 * ln
+
+        def drag(v):
+            v_perp = v - (v @ t) * t
+            return coef * math.hypot(v_perp[0], v_perp[1]) * v_perp
+
+        return drag(va), drag(vb)
 
     # ------------------------------------------------------------------
     # 時間発展
@@ -459,9 +468,9 @@ class World:
         bot_p, bot_v = fl.bottom_point(), fl.point_velocity(0.0)
         f_main, f_rod = self.main_line.prepare(top_p, top_v, rod_tip, rod_tip_v)
         f_lower = self.lower_line.force_on_a(bot_p, bot_v, self.sinker.pos, self.sinker.vel)
-        drag_lower = self._morison(self.lower_line, bot_v, self.sinker.vel, bot_p, self.sinker.pos)
-        f_float_bottom = f_lower + drag_lower
-        f_sinker = -f_lower + drag_lower
+        drag_fl, drag_sk = self._morison(self.lower_line, bot_v, self.sinker.vel, bot_p, self.sinker.pos)
+        f_float_bottom = f_lower + drag_fl
+        f_sinker = -f_lower + drag_sk
         f_bait: dict[str, np.ndarray] = {}
         fish_ext: dict[str, list] = {f.name: [] for f in self.fish}
         mouth_results = {}
@@ -484,9 +493,9 @@ class World:
             else:
                 ep, ev = b.pos, b.vel
             fs = tether.force_on_a(self.sinker.pos, self.sinker.vel, ep, ev)
-            dm = self._morison(tether, self.sinker.vel, ev, self.sinker.pos, ep)
-            f_sinker = f_sinker + fs + dm
-            f_bait[b.name] = -fs + dm
+            dm_s, dm_b = self._morison(tether, self.sinker.vel, ev, self.sinker.pos, ep)
+            f_sinker = f_sinker + fs + dm_s
+            f_bait[b.name] = -fs + dm_b
             if b.state in (BaitState.HOOKED, BaitState.FOUL):
                 fish_ext[b.holder.name].append((ep, -fs))
 
