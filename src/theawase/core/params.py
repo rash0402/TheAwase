@@ -122,7 +122,7 @@ class ExpelParams:
 @dataclass(frozen=True)
 class BaitParams:
     diameter: float = P(0.008, "m", status="placeholder")
-    density: float = P(1070.0, "kg/m^3", status="placeholder")  # 細いトップでなじみ幅が数目盛りになるよう調整
+    density: float = P(1020.0, "kg/m^3", status="placeholder")  # なじみ幅が約3目盛りになる値。グルテンは軽くなじみが浅い（marukyu、経験則）
     drag_coeff: float = P(0.47, "-", status="standard")  # 参考値（実装は Re 依存の Clift–Gauvin 式）
     added_mass_coeff: float = P(0.5, "-", status="lit")
     dissolve_rate: float = P(0.01, "1/s", status="placeholder")  # 体積の減衰率 k_m

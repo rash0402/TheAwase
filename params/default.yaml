@@ -65,7 +65,7 @@ expel:
 
 bait:
   diameter: {value: 0.008, unit: m, status: placeholder}
-  density: {value: 1070.0, unit: kg/m^3, status: placeholder}
+  density: {value: 1020.0, unit: kg/m^3, status: placeholder}
   drag_coeff: {value: 0.47, unit: '-', status: standard}
   added_mass_coeff: {value: 0.5, unit: '-', status: lit}
   dissolve_rate: {value: 0.01, unit: 1/s, status: placeholder}
