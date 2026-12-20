@@ -453,7 +453,9 @@ class World:
                            contact=None, gape=f.suction.gape(), peak_tension=f.mouth_state.peak_tension if f.mouth_state else 0.0,
                            reason="shake")
                 m = f.body.mouth()
-                self._release(f, m + f.body.axis() * (0.5 * b.size + 1e-3), f.body.point_velocity(m), strip_bait=False)
+                # エサは口の中の今の位置から離す（口の前へ瞬間移動させるとハリスが一気に伸びてオモリを蹴り、
+                # 吐いた後にウキが余分に沈んでいた）
+                self._release(f, b.pos.copy(), f.body.point_velocity(m), strip_bait=False)
 
         # 2) 口の運動
         for f in self.fish:
@@ -525,7 +527,9 @@ class World:
                            reason="pulled_out" if kind == "slipped" else None)
                 if kind == "slipped":
                     self._alarm(f, "pulled_out")
-                self._release(f, f.body.mouth() + f.body.axis() * (0.5 * b.size + 1e-3), res.eye_velocity, strip_bait=False)
+                # 口裂面を出た今の位置のまま離す（口の前へ 5 mm 瞬間移動させるとハリスが一気に伸び、
+                # 約 25 mN の張力でオモリを蹴って、吐いた後にウキが約 1 目盛り余分に沈んでいた）
+                self._release(f, res.eye_world.copy(), res.eye_velocity, strip_bait=False)
             elif res.outcome in (MouthOutcome.SLIPPED, MouthOutcome.SHALLOW):
                 kind = "slipped" if res.outcome is MouthOutcome.SLIPPED else "shallow"
                 # ハリはエサから抜けて口外へ。エサは魚の口に残る

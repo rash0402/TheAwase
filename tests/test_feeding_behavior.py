@@ -238,6 +238,29 @@ def test_atari_labeler_muzu_and_kizami():
     assert not any(name == "tsun" and t < 8.9 for name, t in lab)
 
 
+def test_atari_labeler_ignores_continued_sink_and_smooth_sink():
+    """吐き出し後の惰性の沈み続けや、止まらずに続く滑らかな沈みは、ムズッ・刻みにしない。"""
+    from theawase.core.atari import label_series
+
+    dt = 0.005
+    ts = np.arange(0.0, 8.0, dt)
+    h = np.full_like(ts, 10.0)
+    # 1) 保持で引かれて 2 目盛り/s で沈んでいたウキが、吐き出し（2.0 s）の後も惰性で 0.6 目盛り沈んで止まる
+    #    （自然な寄りでの実測: 吐き出し直前 2〜3 目盛り/s、その後 0.3〜1.9 目盛り・0.3〜0.8 s）
+    m = (ts >= 1.0) & (ts < 2.0)
+    h[m] = 10.0 - (ts[m] - 1.0) * 2.0
+    m = ts >= 2.0
+    h[m] = 8.0 - 2.0 * 0.3 * (1 - np.exp(-(ts[m] - 2.0) / 0.3))
+    # 2) 戻ったあと、5 s から 1 目盛り/s で 1 s 滑らかに沈む（止まらない沈みは段ではない）
+    h[ts >= 4.0] = 10.0
+    m = ts >= 5.0
+    h[m] = 10.0 - np.clip(ts[m] - 5.0, 0.0, 1.0)
+    ev = label_series(ts, h, h0=13.0)
+    lab = [(e.label, round(e.t, 2)) for e in ev if e.label != "sawari"]
+    assert not any(name == "muzu" and 1.9 <= t <= 4.0 for name, t in lab), lab
+    assert not any(name == "kizami" for name, t in lab), lab
+
+
 def test_activity_override_from_world_and_session():
     """活性は外から 1 つの値で与えられ（ゲームの活性バー）、行動層の活性 a として使われる。"""
     from theawase.game.session import GameSession

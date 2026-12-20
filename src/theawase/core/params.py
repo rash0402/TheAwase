@@ -326,7 +326,7 @@ class BehaviorParams:
     # エサが口の奥へ速く運ばれないので、ハリスがオモリを鋭く引かず、ウキは押さえるように小さく沈む
     # （経験則: 決めアタリの「ムズッ」は半目盛り〜1目盛り、寒い時期・底釣りで多い）。
     # 0.55 以下ではハリスの張力に負けてエサが口から抜ける（2026-12-20 の試行）
-    muzu_prob: float = P(0.6, "-", status="placeholder")
+    muzu_prob: float = P(1.0, "-", status="placeholder")
     muzu_scale: float = P(0.65, "-", status="placeholder")
     # 刻み: 取り込み後に「その場」を選んだとき、確率 kizami_prob で咥えたまま頭を小刻みに沈める
     # （周期 1/kizami_rate のうち kizami_duty の間だけ kizami_speed で沈む）。保持は kizami_hold_factor 倍に延びる。
