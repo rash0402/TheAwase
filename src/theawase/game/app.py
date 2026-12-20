@@ -28,6 +28,7 @@ import pygame
 from theawase.core.params import CoreParams, load_params
 from theawase.game import fonts
 from theawase.game.render import SUBTEXT, TEXT, CatchShow, FloatProfile, FloatView, OverviewView, UnderwaterView, text
+from theawase.game.config import load_game_config
 from theawase.game.session import GameSession, Phase, SessionConfig
 
 WINDOW = (1280, 720)
@@ -69,7 +70,7 @@ class DemoBot:
 
 
 class App:
-    def __init__(self, session: GameSession, show_underwater: bool = True, sensitivity: float = 1000.0,
+    def __init__(self, session: GameSession, show_underwater: bool = True, sensitivity: float = 350.0,
                  rest_band: float = 14.0):
         self.session = session
         self.show_underwater = show_underwater
@@ -281,8 +282,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--params", nargs="*", default=[], help="物理パラメータ YAML / JSON（複数指定で後のものが優先）")
     ap.add_argument("--seed", type=int, default=None, help="乱数シード（省略時は時刻から）")
     ap.add_argument("--hide-underwater", action="store_true", help="水中ビューを隠して起動（本番モード）")
-    ap.add_argument("--sensitivity", type=float, default=1000.0, help="マウス感度: 竿 1 rad あたりの移動量 [px]（小さいほど敏感）")
-    ap.add_argument("--rest-band", type=float, default=14.0, help="竿掛けの遊び: 構えた高さから上下この px までは竿が動かない")
+    ap.add_argument("--game-config", default=None, help="操作の設定 YAML（省略時は params/game.yaml）")
+    ap.add_argument("--sensitivity", type=float, default=None, help="マウス感度: 竿 1 rad あたりの移動量 [px]（小さいほど敏感）。設定ファイルより優先")
+    ap.add_argument("--rest-band", type=float, default=None, help="竿掛けの遊び: 構えた高さから上下この px までは竿が動かない。設定ファイルより優先")
     # 動作確認用
     ap.add_argument("--demo", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--frames", type=int, default=None, help=argparse.SUPPRESS)
@@ -295,8 +297,11 @@ def main(argv: list[str] | None = None) -> int:
     seed = a.seed if a.seed is not None else int(time.time()) % 100000
     pygame.display.init()  # 音は使わないのでミキサーは初期化しない
     pygame.font.init()
-    session = GameSession(params, SessionConfig(), seed=seed)
-    app = App(session, show_underwater=not a.hide_underwater, sensitivity=a.sensitivity, rest_band=a.rest_band)
+    inp, scfg = load_game_config(a.game_config)
+    session = GameSession(params, scfg, seed=seed)
+    app = App(session, show_underwater=not a.hide_underwater,
+              sensitivity=a.sensitivity if a.sensitivity is not None else inp.sensitivity,
+              rest_band=a.rest_band if a.rest_band is not None else inp.rest_band)
     try:
         app.run(max_frames=a.frames, screenshot=a.screenshot, demo=DemoBot() if a.demo else None,
                 fixed_dt=a.fixed_dt, screenshot_at=a.screenshot_at)

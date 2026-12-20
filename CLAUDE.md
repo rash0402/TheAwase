@@ -43,6 +43,7 @@ theawase-sim --seconds 30   # ヘッドレス実行
 
 ## コーディング規約
 
+- **操作の設定**: マウス感度・アワセ検出など物理でない値は `params/game.yaml`（`game/config.py`）。テストがコードの既定値との一致を検査する。
 - **パラメータの集中管理**: 物理定数はすべて `core/params.py` の dataclass に置き、`params/default.yaml` を再生成して同期する
   （`save_params(CoreParams(), "params/default.yaml", header=...)`）。テスト `test_default_yaml_matches_code_defaults` が不一致を検出する。
 - 新しいパラメータには単位と区分（lit / derived / empirical / placeholder / standard / inherited / ext）を `P(...)` で付ける。

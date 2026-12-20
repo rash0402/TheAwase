@@ -1,0 +1,16 @@
+# TheAwase ゲーム操作の設定（物理ではなく操作感の値）。書いていない項目は既定値。
+# 物理パラメータは params/default.yaml。
+input:
+  # マウス感度: 竿 1 rad あたりのマウス移動量 [px]。小さいほど少ない動きで竿が立つ。
+  # 穂先を水中に入れた構えでは、アワセでハリまで力を届けるのに竿を約 0.3 rad 立てる必要がある（調査メモ §7.11）。
+  # 350 なら約 105 px。旧既定の 1000 では約 300 px 要った。
+  sensitivity: 350.0
+  rest_band: 14.0      # 竿掛けの遊び [px]: 構えた高さから上下この範囲は竿が動かない
+session:
+  trigger_rise: 0.06   # この角度 [rad] 以上を trigger_window 秒以内に立てたらアワセとみなす
+  trigger_window: 0.35 # [s]
+  trigger_rate: 0.4    # 立てている最中の角速度の下限 [rad/s]
+  eval_time: 0.8       # アワセ開始から結果を確定するまでの物理時間 [s]
+  reset_tolerance: 0.06
+  angle_min_offset: -0.15
+  angle_max_offset: 1.0
