@@ -261,6 +261,27 @@ def test_atari_labeler_ignores_continued_sink_and_smooth_sink():
     assert not any(name == "kizami" for name, t in lab), lab
 
 
+def test_atari_labeler_kizami_after_tsun_and_muzu_onset():
+    """ツンで始まった刻みも刻みとして出す。ムズッには沈み始めの時刻を付ける。"""
+    from theawase.core.atari import label_series
+
+    dt = 0.005
+    ts = np.arange(0.0, 6.0, dt)
+    h = np.full_like(ts, 10.0)
+    h -= np.clip((ts - 1.0) / 0.1, 0.0, 1.0) * 1.3  # 1.0 s にツン（0.1 s で 1.3 目盛り）、そこで止まる
+    for k in range(3):  # 止まった後、0.5 s おきに 0.1 s で 0.4 目盛りずつ沈む段
+        t0 = 1.6 + 0.5 * k
+        h -= np.clip((ts - t0) / 0.1, 0.0, 1.0) * 0.4
+    h[ts >= 3.5] = 10.0
+    m = ts >= 4.5
+    h[m] -= np.clip((ts[m] - 4.5) / 0.4, 0.0, 1.0) * 0.8  # 4.5 s から 0.4 s で 0.8 目盛り → ムズッ
+    ev = [e for e in label_series(ts, h, h0=13.0) if e.label != "sawari"]
+    assert any(e.label == "tsun" and 1.0 <= e.t <= 1.15 for e in ev)
+    assert any(e.label == "kizami" and 2.5 <= e.t <= 2.8 for e in ev), [(e.label, e.t) for e in ev]
+    mz = [e for e in ev if e.label == "muzu"]
+    assert mz and 4.4 <= mz[0].onset <= 4.6 < mz[0].t
+
+
 def test_activity_override_from_world_and_session():
     """活性は外から 1 つの値で与えられ（ゲームの活性バー）、行動層の活性 a として使われる。"""
     from theawase.game.session import GameSession
