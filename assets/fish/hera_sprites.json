@@ -1,0 +1,46 @@
+{
+ "side": {
+  "tilt_removed_deg": -0.9,
+  "width": 900,
+  "height": 518,
+  "axis_y": 250.6,
+  "nose": [
+   1,
+   276.5
+  ],
+  "peduncle_x": 686
+ },
+ "top": {
+  "tilt_removed_deg": 0.48,
+  "width": 900,
+  "height": 371,
+  "axis_y": 179.3,
+  "nose": [
+   1,
+   186.5
+  ],
+  "peduncle_x": 714
+ },
+ "approach": {
+  "tilt_removed_deg": -19.71,
+  "width": 900,
+  "height": 465,
+  "axis_y": 222.1,
+  "nose": [
+   1,
+   255.5
+  ],
+  "peduncle_x": 673
+ },
+ "suck": {
+  "tilt_removed_deg": -2.18,
+  "width": 900,
+  "height": 526,
+  "axis_y": 256.5,
+  "nose": [
+   1,
+   279.5
+  ],
+  "peduncle_x": 694
+ }
+}

@@ -4,8 +4,47 @@
 ファイトや取り込みは扱わず、**竿を立てるタイミングと動かし方だけでフッキングの成否が決まる**。
 成否は魚の内部タイマーではなく、口の中のハリの位置・口の開き・ハリ先に伝わった力と速度・組織の穿刺条件という物理量から決まる。
 
-> v0.2.0 は旧版（Pygame 版）を捨ててゼロから作り直した **物理コア**（描画なし・ヘッドレス）です。
-> 描画とゲーム画面は次の段階で、このコアの上に載せます。旧版の資料は `docs/legacy/` にあります。
+> v0.2.0 で旧版（Pygame 版）を捨て、描画から切り離した **物理コア** をゼロから作り直しました。
+> その上に pygame-ce のゲーム画面（`src/theawase/game/`）を載せています。旧版の資料は `docs/legacy/` にあります。
+
+## 遊び方（macOS）
+
+Python 3.10 以上が必要です（python.org 版か Homebrew の `brew install python`）。
+
+```bash
+git clone https://github.com/rash0402/TheAwase.git && cd TheAwase
+python3 -m venv .venv && source .venv/bin/activate   # fish なら: source .venv/bin/activate.fish
+pip install -e .
+theawase                       # 起動（python -m theawase.game でも可）
+```
+
+旧版で入れた `pygame` が同じ環境にあると `pygame-ce` と衝突します。その場合は先に `pip uninstall pygame` してください。
+
+| 操作 | 内容 |
+|---|---|
+| マウスを上下 | 竿を立てる／寝かせる（画面の上へ動かすほど竿が立つ） |
+| 素早く上へ | アワセ |
+| Tab | 水中ビューの表示／非表示（隠すとウキだけで勝負する本番） |
+| Space（または R） | 回収して打ち返し（毎回新しいエサが付く） |
+| P | 一時停止 |
+| F | フルスクリーン |
+| H | 操作説明の表示切り替え |
+| Esc / Q | 終了 |
+
+![ゲーム画面](docs/screenshots/game_hooked.png)
+
+左上がウキのトップ（プレイヤーの視点）、左下が竿から仕掛けまでの全体図、右が水中ビュー（魚・エサ・ハリス、口元の拡大図）です。
+正解のタイミングを示すゲージはありません。ナジミ・サワリ・アタリをウキで読んで合わせます。
+合わせたあと、物理の結果（口掛かり・すっぽ抜け・空振り・ハリス切れなど）と、吸い込みから何秒後に合わせたかを表示します。
+Space で回収すると、新しいエサを付けて次の投に移ります。
+
+```bash
+theawase --hide-underwater           # 本番モードで起動
+theawase --params my.yaml            # 物理パラメータを重ねがけ
+theawase --sensitivity 1500          # マウス感度（竿 1 rad あたりの移動量 px、既定 1000。大きいほど鈍い）
+theawase --rest-band 20              # 竿掛けの遊び（この px までのマウスの揺れでは竿が動かない、既定 14）
+theawase --seed 42                   # 魚の行動の乱数を固定
+```
 
 ## 構成
 
@@ -23,6 +62,11 @@ src/theawase/core/
   simulator.py   描画フレームと物理刻みの分離（手元入力の補間）
   scenarios.py   検証用シナリオ（魚をエサの手前に置く等）
   cli.py         ヘッドレス実行（CSV 出力）
+src/theawase/game/
+  session.py     ゲーム進行（1 投ごとのラウンド、アワセ検出、物理イベントからの結果判定）。描画非依存
+  render.py      描画: ウキの視点・全体図・水中ビュー
+  app.py         メインループと操作（エントリーポイント theawase）
+  fonts.py       日本語フォントの検索（THEAWASE_FONT で指定も可）
 params/
   default.yaml              既定パラメータ（1 行 1 項目、値・単位・出典区分）
   hooking_params_v0.1.json  数理モデル文書 v0.1 のパラメータ（そのまま読み込める）
@@ -34,7 +78,17 @@ params/
 手元(入力) → 竿 ─道糸─ ウキ ─道糸─ オモリ ─ハリス×2─ ハリ+エサ ← 吸い込み流・魚体まわりの流れ ← 魚
 ```
 
-## 実行
+## 魚の画像
+
+水中ビューと釣れた場面の魚は `assets/fish/` の切り抜き画像（作者が Gemini で生成した画像から作成）で描く。
+姿勢は 3 枚（`hera_side` 通常・`hera_approach` 餌に寄る・`hera_suck` 口を開けて吸い込む）を行動状態と口の開きで重ねて切り替え、
+体の後半を短冊に分けてしならせ、尾びれの幅の伸び縮みで尾の振りを見せる。右向きは左右反転。
+`hera_top`（上面）・`hera_front`（正面）は今は未使用。画像が見つからないときは手続き生成の絵に戻る。
+
+元画像から切り抜き直すとき: `pip install -e ".[assets]"` のあと
+`python tools/cut_fish_sprites.py 元画像のフォルダ assets/fish`（views.png / approach.png / suck.png を置く）。
+
+## 開発
 
 ```bash
 pip install -e ".[dev]"

@@ -59,3 +59,6 @@ htmlcov/
 GEMINI.md
 physics_log.csv
 *.csv
+
+# 魚の画像アセットは管理する
+!assets/fish/*.png

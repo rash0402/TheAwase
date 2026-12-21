@@ -119,7 +119,7 @@ class ExpelParams:
 @dataclass(frozen=True)
 class BaitParams:
     diameter: float = P(0.008, "m", status="placeholder")
-    density: float = P(1150.0, "kg/m^3", status="placeholder")
+    density: float = P(1070.0, "kg/m^3", status="placeholder")  # 細いトップでなじみ幅が数目盛りになるよう調整
     drag_coeff: float = P(0.47, "-", status="standard")  # 参考値（実装は Re 依存の Clift–Gauvin 式）
     added_mass_coeff: float = P(0.5, "-", status="lit")
     dissolve_rate: float = P(0.01, "1/s", status="placeholder")  # 体積の減衰率 k_m
@@ -212,13 +212,14 @@ class FloatSegment:
 
 
 def _default_float_segments() -> tuple[FloatSegment, ...]:
-    # 典型的なへらウキ（パイプトップ・羽根ボディ・カーボン足）
+    # 典型的なへらウキ（パイプトップ・羽根ボディ・カーボン足）。径は市販品の公称値に合わせた
+    # （細いムクトップ 外径 元 0.8 mm→先 0.6 mm・長さ 15 cm、ボディ径 約 6.2 mm、足径 約 1.0 mm）
     return (
-        FloatSegment("foot", 0.060, 0.0006, 0.0006, 1600.0),
-        FloatSegment("body_lower", 0.030, 0.0008, 0.0032, 200.0),
-        FloatSegment("body_mid", 0.030, 0.0032, 0.0032, 200.0),
-        FloatSegment("body_upper", 0.030, 0.0032, 0.0008, 200.0),
-        FloatSegment("top", 0.120, 0.0007, 0.0007, 600.0),
+        FloatSegment("foot", 0.060, 0.0005, 0.0005, 1600.0),
+        FloatSegment("body_lower", 0.030, 0.0008, 0.0031, 200.0),
+        FloatSegment("body_mid", 0.030, 0.0031, 0.0031, 200.0),
+        FloatSegment("body_upper", 0.030, 0.0031, 0.0004, 200.0),
+        FloatSegment("top", 0.150, 0.0004, 0.0003, 900.0),
     )
 
 
@@ -228,12 +229,15 @@ class FloatParams:
     top_segment: str = P("top", "-")
     mark_spacing: float = P(0.010, "m", status="placeholder")
     slice_length: float = P(0.004, "m", status="ext")
-    exposure_marks_unbaited: float = P(7.0, "-", status="ext")  # エサ無しのトップ露出 → オモリ自動計算
+    exposure_marks_unbaited: float = P(13.0, "-", status="ext")  # エサ無しのトップ露出 → オモリ自動計算
     added_mass_coeff_normal: float = P(1.0, "-", status="standard")  # 円柱
     added_mass_ratio_axial: float = P(0.05, "-", status="placeholder")
     end_drag_coeff: float = P(0.3, "-", status="placeholder")
     contact_angle: float = P(1.5708, "rad", status="placeholder")  # π/2 で表面張力の鉛直成分ゼロ
     contact_line_friction: float = P(0.5, "Pa s", status="placeholder")
+    # 道糸の竿側がウキに掛かる位置（下端からの弧長）。へらウキは足をウキゴムで道糸に留めるので、
+    # 竿からの張力は上側のウキゴム（足の上端付近）に掛かり、オモリ側は下端に掛かる
+    main_line_attach: float = P(0.055, "m", status="ext")
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +262,16 @@ class BehaviorParams:
     retreat_speed: float = P(0.10, "m/s", status="placeholder")
     retreat_time: float = P(0.5, "s", status="placeholder")
     cooldown_time: float = P(2.0, "s", status="placeholder")
+    # 姿勢: ヘラブナは水平に近い姿勢を保ち、エサに寄る・吸い込むときもゆるやかに頭を下げる程度。
+    # 2D 鉛直面では向き（左右）を変えると体が縦を通ってしまうので、向きは保ち、仰角（ピッチ）だけを制限する
+    max_pitch_cruise: float = P(0.25, "rad", status="placeholder")  # 回遊・離脱時のピッチ上限（約 14°）
+    max_pitch_feed: float = P(0.5, "rad", status="placeholder")  # 接近・品定め・吸い込み・保持時のピッチ上限（約 29°）
+    max_pitch_flee: float = P(0.7, "rad", status="placeholder")  # 掛かって潜るときのピッチ上限（約 40°）
+    # 食い上げ: エサを咥えて持ち上げた後、反転して頭を下げて引き込む（消し込み）。実釣ではこの引き込みでの合わせが掛かりやすい
+    kuiage_rise_time: float = P(0.35, "s", status="placeholder")  # 食い上げ（上昇）の継続時間の平均（指数分布、文書 v0.2 §4.4）
+    p_rise_then_dive: float = P(0.5, "-", status="placeholder")  # 上昇の後に潜行（引き込み）へ移る確率 p_rd（文書 v0.2 §4.4）
+    # 吐き出しがうまくいかないとき（ハリが口唇に掛かっている等）は首を振って外す
+    spit_timeout: float = P(0.5, "s", status="placeholder")
 
 
 @dataclass(frozen=True)

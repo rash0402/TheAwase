@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "theawase"
 version = "0.2.0"
-description = "アワセ特化型ヘラブナ釣り物理シミュレータ（物理コア）"
+description = "アワセ特化型ヘラブナ釣り物理シミュレータ"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
@@ -15,14 +15,21 @@ authors = [
 dependencies = [
     "numpy>=1.24.0",
     "pyyaml>=6.0",
+    "pygame-ce>=2.4.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0.0",
 ]
+# 魚の画像を元画像から切り抜き直すときだけ使う（tools/cut_fish_sprites.py）
+assets = [
+    "scipy>=1.10",
+    "pillow>=9.0",
+]
 
 [project.scripts]
+theawase = "theawase.game.app:main"
 theawase-sim = "theawase.core.cli:main"
 
 [tool.setuptools.packages.find]
