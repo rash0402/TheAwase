@@ -56,7 +56,7 @@ RESULT_TEXT = {
 }
 
 CONTACT_TEXT = {"lip": "上下の唇", "wall": "口腔壁"}
-SITE_TEXT = {"upper": "上唇", "lower": "下唇", "corner": "口角", "wall": "口腔壁"}
+SITE_TEXT = {"upper": "上唇", "lower": "下唇", "corner": "口角", "wall": "口腔壁", "throat": "喉の奥（喉掛かり）"}
 
 
 @dataclass

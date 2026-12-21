@@ -17,6 +17,11 @@
         切断相  f_t = f_c + c_f z
      z ≥ δ_req で口掛かり。破断後も z < δ_req のまま T < f_c が τ_out 続けば浅掛かり（外れ）。
      破断前に口が開いて（吐出）ハリ先が口裂の内側に入れば、すっぽ抜け。
+  5. 喉（飲み込まれたとき, params.throat）: エサは口腔の奥（深さ L_c）の狭まりを越えた所にあり、
+     閉口保持中は狭まりより前へ戻れない（口唇でエサが止まるのと同じ扱い）。張力でハリが抜けると、
+     ハリ先は狭まりの面を後ろから前へ横切る。狭まりの楕円（slit_height, slit_width）の外側なら縁の
+     組織に当たり（接触の種類 "throat"）、以後は 3・4 と同じ穿刺の式で喉掛かりになるかを決める。
+     内側を通れば口腔をそのまま進み、口唇の判定へ続く。
 
 差し替え: `MouthModel` プロトコルを満たすクラスを World の hooking_factory で渡す。
 """
@@ -83,6 +88,8 @@ class MouthContents:
     peak_tension: float = 0.0
     slip_reason: str | None = None  # through / lip_slide / opened / pulled_out
     swallowed: bool = False  # 飲み込まれて口腔の奥へ運ばれた（掛かれば「飲まれ」）
+    in_throat: bool = False  # エサが喉の狭まりより奥にある（params.throat）
+    transporting: bool = False  # 飲み込みでエサを奥へ運んでいる途中
 
 
 @dataclass
@@ -147,6 +154,8 @@ def contact_site(mc: "MouthContents", gape: float, width: float) -> str | None:
         return None
     if mc.contact_kind == "wall":
         return "wall"
+    if mc.contact_kind == "throat":
+        return "throat"
     c = mc.contact_point
     u = c[1] / max(0.5 * gape, 1e-9)
     v = c[2] / max(0.5 * width, 1e-9)
@@ -224,7 +233,17 @@ class GeometricPunctureMouth:
         r_tip = 0.5 * self.p.hook.wire_diameter
         return (1.0 - r_tip / min(gape, width)) ** -2
 
-    def lip_normal(self, c: np.ndarray, gape: float, width: float) -> np.ndarray:
+    def throat_depth(self) -> float:
+        """喉の狭まりの深さ（口裂から測る）。"""
+        return self.p.suction.cavity_length
+
+    def swallow_target(self, bait: BaitHook) -> float:
+        """飲み込んだエサの中心の深さ。喉の狭まりを越えた所（throat 無効なら口腔の奥）。"""
+        if self.p.throat.enabled:
+            return self.throat_depth() + max(self.p.throat.swallow_depth, 0.5 * bait.size)
+        return self.p.suction.cavity_length - 0.5 * bait.size
+
+    def lip_normal(self, c: np.ndarray, gape: float, width: float, r_lip: float | None = None) -> np.ndarray:
         """口唇の縁（半径 r_lip の丸い縁）に当たった点での、組織へ向かう法線。
 
         縁のすぐ外側に当たると法線は半径方向（外向き）へ傾き、縁から r_lip 以上離れた
@@ -239,7 +258,8 @@ class GeometricPunctureMouth:
         e_idx = math.sqrt(self.ellipse_index(c, gape, width))
         edge_r = r / max(e_idx, 1e-9)  # 同じ方向の楕円上の点までの距離
         eps = r - edge_r  # 縁からの外側への距離
-        r_lip = self.p.tissue.lip_radius
+        if r_lip is None:
+            r_lip = self.p.tissue.lip_radius
         sin_a = min(max((r_lip - eps) / r_lip, 0.0), 1.0)
         cos_a = math.sqrt(1.0 - sin_a * sin_a)
         return _unit(cos_a * np.array([1.0, 0.0, 0.0]) + sin_a * n_ell)
@@ -310,15 +330,38 @@ class GeometricPunctureMouth:
         f -= t_mag  # 糸は口裂を通るので張力は常に開口部向き
         f += (b.mass - rho * b.volume) * p.env.g * float(e1[1])  # 見かけ重量の口腔軸成分（奥向き=−e1）
         mc.depth_rate += f / m_eff * dt
+        swallow_to = self.swallow_target(b)
+        if mc.transporting and suction.phase.value == "hold":
+            # 飲み込み: 咽頭がエサを一定の速さで奥へ運ぶ（張力より強く保持する前提の運動学的な扱い）
+            mc.depth_rate = p.throat.transport_speed
+            if mc.depth + mc.depth_rate * dt >= swallow_to:
+                mc.depth_rate = (swallow_to - mc.depth) / dt
+                mc.transporting = False
+                mc.in_throat = p.throat.enabled
+        else:
+            mc.transporting = False
         mc.depth += mc.depth_rate * dt
 
         back = p.suction.cavity_length - 0.5 * b.size
+        if mc.in_throat or mc.transporting:
+            back = swallow_to
         if mc.depth > back:
             mc.depth, mc.depth_rate = back, min(mc.depth_rate, 0.0)
         g = suction.gape()
         mc.clamped_front = False
         outcome = MouthOutcome.NONE
-        if b.size > g:
+        if mc.in_throat:
+            # 喉の狭まり: 閉口保持中はエサが狭まりより前へ戻れない。吐出などで開いていれば通り、口腔へ戻る
+            front = self.throat_depth() + 0.5 * b.size
+            if suction.phase.value == "hold" and b.size > p.throat.slit_height:
+                if mc.depth < front:
+                    mc.depth, mc.depth_rate = front, max(mc.depth_rate, 0.0)
+                    mc.clamped_front = True
+            elif mc.depth < self.throat_depth():
+                mc.in_throat = False
+        if mc.in_throat:
+            pass  # 喉の奥にあるエサは口唇まで来ない
+        elif b.size > g:
             if mc.depth < 0.5 * b.size:
                 mc.depth, mc.depth_rate = 0.5 * b.size, max(mc.depth_rate, 0.0)
                 mc.clamped_front = True
@@ -385,7 +428,12 @@ class GeometricPunctureMouth:
         dvec = sinker_pos - eye_w
         t_hat = _unit(dvec)
         t_hat_m = np.array([t_hat @ e1, t_hat @ e2, t_hat @ e3])  # 左右成分も通す（3D の糸の向き）
-        if mc.phase is HookPhase.SLIDING and mc.eye[0] < 0.0:
+        thr = p.throat
+        x_t = self.throat_depth()
+        if mc.phase is HookPhase.SLIDING and thr.enabled and mc.eye[0] < -x_t:
+            # 目が喉の狭まりより奥: ハリスは狭まりのすき間を通る
+            mc.t_in = self.inside_direction(mc.eye + np.array([x_t, 0.0, 0.0]), t_hat_m, thr.slit_height, thr.slit_width)
+        elif mc.phase is HookPhase.SLIDING and mc.eye[0] < 0.0:
             mc.t_in = self.inside_direction(mc.eye, t_hat_m, g, w)
         delta_off, d_p = self.point_offset(mc.t_in, mc.roll)
         tin_w = world_dir(mc.t_in)
@@ -424,7 +472,15 @@ class GeometricPunctureMouth:
             if mc.phase is HookPhase.SLIDING:
                 hit = None
                 radial = math.hypot(pt[1], pt[2])
-                if pt[0] < 0.0 and radial >= p.suction.cavity_radius and not mc.wall_slipped:
+                crossed_throat = thr.enabled and pt_prev[0] < -x_t <= pt[0]
+                if crossed_throat:
+                    lam = (-x_t - pt_prev[0]) / (pt[0] - pt_prev[0])
+                    c = pt_prev + lam * (pt - pt_prev)
+                    if self.ellipse_index(c, thr.slit_height, thr.slit_width) >= self.lip_threshold(thr.slit_height, thr.slit_width):
+                        hit = ("throat", c, self.lip_normal(c, thr.slit_height, thr.slit_width, thr.edge_radius))
+                elif thr.enabled and pt[0] < -x_t:
+                    pass  # 狭まりより奥（食道側）は壁の判定をしない
+                elif pt[0] < 0.0 and radial >= p.suction.cavity_radius and not mc.wall_slipped:
                     hit = ("wall", pt.copy(), np.array([0.0, pt[1] / radial, pt[2] / radial]))
                 elif pt_prev[0] < 0.0 <= pt[0]:
                     lam = -pt_prev[0] / (pt[0] - pt_prev[0])
@@ -445,6 +501,8 @@ class GeometricPunctureMouth:
                     if c_p <= 0.0 or math.tan(beta) > hp.mu_point or cos_b <= 0.0:
                         if kind == "wall":
                             mc.wall_slipped = True  # 壁に沿って滑り、次の接触へ
+                        elif kind == "throat":
+                            pass  # 狭まりの縁を滑って口腔へ抜け、口唇の判定へ続く
                         else:
                             outcome = MouthOutcome.SLIPPED
                             mc.slip_reason = f"lip_slide(beta={math.degrees(beta):.0f}deg)"
