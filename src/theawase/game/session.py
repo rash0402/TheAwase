@@ -29,6 +29,12 @@ class SessionConfig:
     angle_min_offset: float = -0.15  # 竿角の下限（既定角からの差）[rad]
     angle_max_offset: float = 1.0  # 竿角の上限（既定角からの差）[rad]
     activity: float = 0.5  # 魚の活性 a ∈ [0, 1] の初期値（ゲーム画面の活性バーで変えられる）
+    # 手前引き（手元を釣り人側へ引く）でもアワセとみなす: trigger_window 秒以内に trigger_pull [m] 以上、
+    # 引いている最中の速さが trigger_pull_rate [m/s] 以上
+    trigger_pull: float = 0.08
+    trigger_pull_rate: float = 0.3
+    pull_min: float = -0.4  # 手元の前後位置の下限（構えた位置からの差, 負が釣り人側）[m]
+    pull_max: float = 0.1  # 上限 [m]
     activity_step: float = 0.1  # 活性バーの 1 回の操作での変化量
 
 
@@ -50,6 +56,7 @@ RESULT_TEXT = {
 }
 
 CONTACT_TEXT = {"lip": "上下の唇", "wall": "口腔壁"}
+SITE_TEXT = {"upper": "上唇", "lower": "下唇", "corner": "口角", "wall": "口腔壁"}
 
 
 @dataclass
@@ -67,9 +74,27 @@ class AwaseDetector:
     def __init__(self, cfg: SessionConfig):
         self.cfg = cfg
         self.hist: collections.deque[tuple[float, float]] = collections.deque()
+        self.pull_hist: collections.deque[tuple[float, float]] = collections.deque()
 
     def reset(self) -> None:
         self.hist.clear()
+        self.pull_hist: collections.deque[tuple[float, float]] = collections.deque()
+
+    def feed_pull(self, t: float, pull: float) -> float | None:
+        """手元の前後位置（負が釣り人側）を記録し、手前へ引いたアワセを検出したら開始時刻を返す。"""
+        c = self.cfg
+        h = self.pull_hist
+        prev = h[-1] if h else None
+        h.append((t, pull))
+        while h and h[0][0] < t - c.trigger_window:
+            h.popleft()
+        if prev is None or t <= prev[0]:
+            return None
+        rate = -(pull - prev[1]) / (t - prev[0])
+        p_max = max(p for _, p in h)
+        if p_max - pull >= c.trigger_pull and rate >= c.trigger_pull_rate:
+            return max(tt for tt, p in h if p >= p_max - 0.1 * c.trigger_pull)
+        return None
 
     def feed(self, t: float, angle: float) -> float | None:
         """角度を記録し、アワセを検出したらその開始時刻（竿を立て始めた時刻）を返す。"""
@@ -111,6 +136,7 @@ class GameSession:
         self.sim = Simulator(self.world)
         self.rest_angle = self.world.rod.hand_angle
         self.pivot = tuple(self.world.rod.pivot)
+        self.pull = 0.0
         self.phase = Phase.FISHING
         self.awase_t: float | None = None
         self.result: RoundResult | None = None
@@ -141,10 +167,17 @@ class GameSession:
         return min(max(a, lo), hi)
 
     # ------------------------------------------------------------------
-    def update(self, frame_dt: float, angle: float) -> Snapshot:
-        """描画 1 フレームぶん進める。angle は竿の仰角 [rad]（クランプ済みでなくてよい）。"""
+    def update(self, frame_dt: float, angle: float, pull: float = 0.0) -> Snapshot:
+        """描画 1 フレームぶん進める。angle は竿の仰角 [rad]（クランプ済みでなくてよい）。
+
+        pull は手元の前後位置 [m]（構えた位置からの差, 負が釣り人側＝手前引き）。合わせの向きを
+        竿の面の中で変える（竿を立てる成分と手前へ引く成分）。
+        """
         angle = self.clamp_angle(angle)
-        snap = self.sim.advance(frame_dt, HandInput(self.pivot, angle))
+        pull = min(max(pull, self.cfg.pull_min), self.cfg.pull_max)
+        self.pull = pull
+        pivot = (self.pivot[0] + pull, self.pivot[1])
+        snap = self.sim.advance(frame_dt, HandInput(pivot, angle))
         self.snapshot = snap
         w = self.world
         if w.fish:
@@ -152,6 +185,9 @@ class GameSession:
 
         if self.phase is Phase.FISHING:
             t0 = self.detector.feed(w.t, w.rod.hand_angle)
+            t_pull = self.detector.feed_pull(w.t, pull)
+            if t_pull is not None:
+                t0 = t_pull if t0 is None else min(t0, t_pull)
             if w.result in ("hooked", "foul"):
                 # 合わせる前に掛かった（魚の反転などで刺さった）
                 self._finish(RoundResult("self_hooked", w.t, *RESULT_TEXT["self_hooked"]))
@@ -209,7 +245,9 @@ class GameSession:
             d = hit.detail
             if d.get("swallowed"):
                 details.append("エサを飲み込まれていた（深掛かり）")
-            if d.get("contact") in CONTACT_TEXT:
+            if d.get("site") in SITE_TEXT:
+                details.append(f"掛かった位置: {SITE_TEXT[d['site']]}")
+            elif d.get("contact") in CONTACT_TEXT:
                 details.append(f"掛かった位置: {CONTACT_TEXT[d['contact']]}")
             if "peak_tension" in d and d["peak_tension"] is not None:
                 details.append(f"ハリスの最大張力: {d['peak_tension']:.2f} N")

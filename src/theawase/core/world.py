@@ -27,10 +27,12 @@ from theawase.core.fish.behavior import FishObservation, HeraBrain
 from theawase.core.fish.body import Fish
 from theawase.core.float_body import FloatBody
 from theawase.core.groundbait import Groundbait
-from theawase.core.hooking import GeometricPunctureMouth, HookPhase, MouthModel, MouthOutcome, rupture_force
+from theawase.core.hooking import (GeometricPunctureMouth, HookPhase, MouthModel, MouthOutcome, contact_site, mouth_facing,
+                                   rupture_force)
 from theawase.core.line import Tether
 from theawase.core.mainline import SinkingLine, StraightLine
 from theawase.core.params import CoreParams
+from theawase.core.plane import FishPlane, rod3, swing_into_rod_plane
 from theawase.core.rod import Rod
 from theawase.core.tackle import BaitHook, BaitState, Sinker
 
@@ -65,6 +67,7 @@ class BaitSnapshot:
     depth: float | None = None
     contact: str | None = None
     penetration: float | None = None
+    holder: str | None = None  # 口内・掛かりのとき、その魚の名前（pos はその魚の面の座標）
 
 
 @dataclass
@@ -78,6 +81,8 @@ class FishSnapshot:
     flow_speed: float
     suction_phase: str
     holding: str | None
+    yaw: float = 0.0  # 竿の面に対する魚の面の水平角 χ [rad]（plane.py）
+    pivot_x: float = 0.0  # 魚の面の回転軸の x [m]
 
 
 @dataclass
@@ -221,6 +226,7 @@ class World:
         self._s1_prev: dict[tuple[str, str], float] = {}
         self.mood_in = mood or FishMood()
         self._spook_until: dict[str, float] = {}
+        self._yaw_rng = np.random.default_rng([p.sim.seed, 0x7A77])
         if with_fish:
             lower = self.baits[1]
             for i in range(p.fish.count):
@@ -233,6 +239,11 @@ class World:
                 fish.body.pos = fish.home.copy()
                 to_bait = lower.pos - fish.home
                 fish.body.psi = math.atan2(to_bait[1], to_bait[0])
+                # 魚の面の水平角 χ（竿の面からのずれ）。寄ってくる方位は一様とする［モデル］。
+                # 既存の乱数列を変えないよう別の乱数で引く
+                spread = p.fish.yaw_spread
+                yaw = float(self._yaw_rng.uniform(-spread, spread)) if spread > 0.0 else 0.0
+                fish.plane = FishPlane(yaw, float(lower.pos[0]))
                 self.fish.append(fish)
 
     # ------------------------------------------------------------------
@@ -312,6 +323,12 @@ class World:
         off = self._fish_attach[b.name]
         hp = f.body.pos + off[0] * f.body.axis() + off[1] * f.body.normal()
         return hp, f.body.point_velocity(hp)
+
+    def _to_rod_plane(self, f: Fish, p2: np.ndarray, v2: np.ndarray, p3=None, v3=None) -> tuple[np.ndarray, np.ndarray]:
+        """魚の面の点（口内のエサなど）を、オモリを通る鉛直軸まわりに回して竿の面へ移す（ハリスの長さを保つ）。"""
+        if p3 is None:
+            p3, v3 = f.plane.point(p2), f.plane.vec(v2)
+        return swing_into_rod_plane(p3, v3, self.sinker.pos)
 
     def _attach_to_fish(self, b: BaitHook, f: Fish, pt: np.ndarray) -> None:
         r = pt - f.body.pos
@@ -520,7 +537,20 @@ class World:
                 m = f.body.mouth()
                 # エサは口の中の今の位置から離す（口の前へ瞬間移動させるとハリスが一気に伸びてオモリを蹴り、
                 # 吐いた後にウキが余分に沈んでいた）
-                self._release(f, b.pos.copy(), f.body.point_velocity(m), strip_bait=False)
+                self._release(f, *self._to_rod_plane(f, b.pos.copy(), f.body.point_velocity(m)), strip_bait=False)
+
+        # 1b) 咥えている間の向きの変化（plane.py）: 目標の向きへ turn_rate で回る
+        for f in self.fish:
+            tgt = getattr(f, "yaw_target", None)
+            if f.held is None or f.hooked or tgt is None:
+                f.plane.yaw_rate = 0.0
+                continue
+            err = tgt - f.plane.yaw
+            rate = min(max(err / h, -p.fish.turn_rate), p.fish.turn_rate) if abs(err) > 1e-9 else 0.0
+            if rate != 0.0:
+                f.plane.turn(f.plane.yaw + rate * h, float(f.body.pos[0]), rate)
+            else:
+                f.plane.yaw_rate = 0.0
 
         # 2) 口の運動
         for f in self.fish:
@@ -561,15 +591,22 @@ class World:
                 b.pos, b.vel = res.eye_world.copy(), res.eye_velocity.copy()
                 continue
             if b.state in (BaitState.HOOKED, BaitState.FOUL):
+                # 掛かった魚: オモリ（竿の面）〜ハリ（魚の面）のハリスを 3D で張る（plane.py）
                 ep, ev = self._attached_point(b)
-            else:
-                ep, ev = b.pos, b.vel
+                pl = b.holder.plane
+                ep3, ev3 = pl.point(ep), pl.vec(ev)
+                fs3 = tether.force_on_a3(rod3(self.sinker.pos), rod3(self.sinker.vel), ep3, ev3)
+                ip, iv = swing_into_rod_plane(ep3, ev3, self.sinker.pos)
+                dm_s, _ = self._morison(tether, self.sinker.vel, iv, self.sinker.pos, ip)
+                f_sinker = f_sinker + fs3[:2] + dm_s
+                f_bait[b.name] = np.zeros(2)
+                fish_ext[b.holder.name].append((ep, pl.to_plane(-fs3)))
+                continue
+            ep, ev = b.pos, b.vel
             fs = tether.force_on_a(self.sinker.pos, self.sinker.vel, ep, ev)
             dm_s, dm_b = self._morison(tether, self.sinker.vel, ev, self.sinker.pos, ep)
             f_sinker = f_sinker + fs + dm_s
             f_bait[b.name] = -fs + dm_b
-            if b.state in (BaitState.HOOKED, BaitState.FOUL):
-                fish_ext[b.holder.name].append((ep, -fs))
 
         # 5) 口内の結果（フッキング判定）
         for name, res in mouth_results.items():
@@ -583,6 +620,7 @@ class World:
                 self._attach_to_fish(b, f, res.eye_world)
                 self.result = self.result or "hooked"
                 self._emit("hooked", fish=f.name, bait=b.name, contact=mc.contact_kind,
+                           site=contact_site(mc, f.suction.gape(), f.suction.mouth_width()), yaw=f.plane.yaw,
                            rupture_speed=mc.rupture_speed, peak_tension=mc.peak_tension, swallowed=mc.swallowed)
             elif res.outcome is MouthOutcome.EXPELLED:
                 # 吐出相なら通常の吐き出し、そうでなければ張力でエサごと引き抜かれた（すっぽ抜け）
@@ -594,14 +632,16 @@ class World:
                     self._alarm(f, "pulled_out")
                 # 口裂面を出た今の位置のまま離す（口の前へ 5 mm 瞬間移動させるとハリスが一気に伸び、
                 # 約 25 mN の張力でオモリを蹴って、吐いた後にウキが約 1 目盛り余分に沈んでいた）
-                self._release(f, res.eye_world.copy(), res.eye_velocity, strip_bait=False)
+                self._release(f, *self._to_rod_plane(f, res.eye_world, res.eye_velocity, res.eye_world3, res.eye_velocity3),
+                              strip_bait=False)
             elif res.outcome in (MouthOutcome.SLIPPED, MouthOutcome.SHALLOW):
                 kind = "slipped" if res.outcome is MouthOutcome.SLIPPED else "shallow"
                 # ハリはエサから抜けて口外へ。エサは魚の口に残る
                 self._emit(kind, fish=f.name, bait=b.name, phase=mc.phase.value, contact=mc.contact_kind,
                            gape=f.suction.gape(), peak_tension=mc.peak_tension, reason=mc.slip_reason)
                 strip = mc.phase is not HookPhase.EMBEDDED
-                self._release(f, res.eye_world, res.eye_velocity, strip_bait=strip)
+                self._release(f, *self._to_rod_plane(f, res.eye_world, res.eye_velocity, res.eye_world3, res.eye_velocity3),
+                              strip_bait=strip)
                 self._alarm(f, kind)
 
         # 6) 積分
@@ -655,7 +695,13 @@ class World:
                     b.state = BaitState.IN_MOUTH
                     b.holder = f
                     f.held = b
-                    f.mouth_state = self.mouth_model.capture(b, s2, f.rng if hasattr(f, "rng") else self.rng)
+                    # 魚の面の回転軸を口に合わせる（取り込みの瞬間、口とエサは竿の面上で一致する）。
+                    # 口座標の背側は左向きの魚では 2D 法線の逆（hooking.mouth_frame）
+                    f.plane.anchor(float(f.body.mouth()[0]))
+                    # 咥えた後に向きを変える量（魚体の中心まわり）。オモリの真下から離れていれば糸が口の横から来る
+                    ts = p.fish.turn_spread
+                    f.yaw_target = f.plane.yaw + (float(self._yaw_rng.uniform(-ts, ts)) if ts > 0.0 else 0.0)
+                    f.mouth_state = self.mouth_model.capture(b, s2 * mouth_facing(f), f.rng if hasattr(f, "rng") else self.rng)
                     # 糸の経路長が取り込みの瞬間に跳ばないよう、エサ中心は実際の位置（口裂面のすぐ内側）から始める
                     f.mouth_state.depth = max(-s1, 1e-4)
                     rel = b.vel - f.body.point_velocity(f.body.mouth())
@@ -748,11 +794,12 @@ class World:
                 self.harisu[b.name].tension,
                 mc.phase.value if mc else None, mc.depth if mc else None,
                 mc.contact_kind if mc else None, (mc.z if mc and mc.phase is HookPhase.CUTTING else (mc.delta if mc else None)),
+                b.holder.name if b.holder is not None else None,
             ))
         fish = [
             FishSnapshot(f.name, tuple(f.body.pos), f.body.psi, tuple(f.body.mouth()), f.state_name,
                          f.suction.gape(), f.suction.flow_speed(), f.suction.phase.value,
-                         f.held.name if f.held else None)
+                         f.held.name if f.held else None, f.plane.yaw, f.plane.pivot_x)
             for f in self.fish
         ]
         return Snapshot(
