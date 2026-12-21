@@ -63,6 +63,8 @@ class FishObservation:
     hooked: bool
     home: np.ndarray
     target_speed: float = 0.0  # 狙うエサの速さ [m/s]（誘いの検出に使う）
+    groundbait: bool = False  # バラケの粒子系があるか
+    nibble_particle: np.ndarray | None = None  # サワリで狙えるバラケ粒子の位置（品定め中、エサの近く）
 
 
 class FishBrain(Protocol):
@@ -305,11 +307,17 @@ class HeraBrain:
             target = station + sway * normal
             strike_now = False
             if self.nibble_target is None and not obs.suction_busy and p.nibble_rate > 0.0:
-                # バラケ・溶けた粒子を小さく吸う（ポアソン過程）。狙う粒子はエサの手前側の周囲
-                if self.rng.random() < 1.0 - math.exp(-p.nibble_rate * self.activity * dt):
-                    ang = float(self.rng.uniform(-0.5 * math.pi, 0.5 * math.pi))
-                    d_out = -e_face * math.cos(ang) + normal * math.sin(ang)
-                    self.nibble_target = bait_pt + p.nibble_reach * d_out
+                # バラケの粒子を小さく吸う（ポアソン過程）。粒子系があれば、エサの近くに実際にある粒子を狙う
+                # （粒子がなければ吸わない）。粒子系がなければ、エサの手前側の周囲に粒子があると仮定する
+                if (obs.groundbait and obs.nibble_particle is None):
+                    pass
+                elif self.rng.random() < 1.0 - math.exp(-p.nibble_rate * self.activity * dt):
+                    if obs.groundbait:
+                        self.nibble_target = np.array(obs.nibble_particle, float)
+                    else:
+                        ang = float(self.rng.uniform(-0.5 * math.pi, 0.5 * math.pi))
+                        d_out = -e_face * math.cos(ang) + normal * math.sin(ang)
+                        self.nibble_target = bait_pt + p.nibble_reach * d_out
                     self.nibble_timer = 0.0
             if self.nibble_target is not None:
                 self.nibble_timer += dt

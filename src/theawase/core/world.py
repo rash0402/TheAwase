@@ -26,6 +26,7 @@ from theawase.core import rig_design
 from theawase.core.fish.behavior import FishObservation, HeraBrain
 from theawase.core.fish.body import Fish
 from theawase.core.float_body import FloatBody
+from theawase.core.groundbait import Groundbait
 from theawase.core.hooking import GeometricPunctureMouth, HookPhase, MouthModel, MouthOutcome, rupture_force
 from theawase.core.line import Tether
 from theawase.core.mainline import SinkingLine, StraightLine
@@ -100,6 +101,8 @@ class Snapshot:
     fish: list[FishSnapshot]
     result: str | None
     main_line_points: tuple = ()  # 道糸の質点列（ウキ足 → 竿先）
+    particles: tuple = ()  # バラケ粒子の位置 (x, y)
+    particle_soluble: tuple = ()  # 各粒子の残りの可溶分（0〜1、描画の濃さ）
 
 
 def _clamp(v: np.ndarray, limit: float) -> tuple[np.ndarray, bool]:
@@ -162,6 +165,13 @@ class World:
             BaitHook("lower", p.hook, p.bait, p.bait.on_lower, env),
         ]
         self.harisu_length = {"upper": p.line.tippet_upper_length, "lower": p.line.tippet_length}
+        # バラケ（上バリ）: 食わせより速くほどけ、ほどけた分の一部が粒子になる
+        gb = p.groundbait
+        self.groundbait = Groundbait(gb, env, np.random.default_rng(p.sim.seed + 7919)) if gb.enabled else None
+        if self.groundbait is not None and gb.on_upper:
+            self.baits[0].dissolve_factor = gb.upper_dissolve_factor
+            self.baits[0].particle_fraction = gb.release_fraction
+            self.baits[1].dissolve_factor = gb.lower_dissolve_factor
 
         # --- 糸 ---
         L = p.line
@@ -246,9 +256,20 @@ class World:
             if b.state is not BaitState.FREE or b.dissolve_rate <= 0.0:
                 continue
             r = max(math.hypot(*(pt - b.pos)), b.bait_radius, 1e-3)
-            q = b.bait_p.density * b.dissolve_rate
+            q = b.bait_p.density * b.dissolve_rate * (1.0 - b.particle_fraction)
             c += q / (4.0 * math.pi * sp.diffusivity * r) * math.exp(-r / sp.decay_length)
+        if self.groundbait is not None:
+            src, q = self.groundbait.scent_sources()
+            if q.size:
+                r = np.maximum(np.hypot(*(src - pt).T), 1e-3)
+                c += float(np.sum(q / (4.0 * math.pi * sp.diffusivity * r) * np.exp(-r / sp.decay_length)))
         return c
+
+    def nibble_particle(self, f: Fish, target: BaitHook | None) -> np.ndarray | None:
+        """サワリで狙えるバラケ粒子（狙いのエサの近く、魚の口に近い側）。粒子系が無効なら None。"""
+        if self.groundbait is None or target is None:
+            return None
+        return self.groundbait.nearest_to(target.pos, self.params.groundbait.nibble_search, prefer=f.body.mouth())
 
     def water_velocity(self, pt: np.ndarray) -> np.ndarray:
         u = np.zeros(2)
@@ -424,6 +445,8 @@ class World:
                 scent=self.scent_at(f.body.mouth()), holding=f.held is not None, held_tension=held_t,
                 suction_busy=f.suction.busy, captured=f.held is not None, hooked=f.hooked, home=f.home,
                 target_speed=0.0 if target is None else float(math.hypot(*target.vel)),
+                groundbait=self.groundbait is not None,
+                nibble_particle=self.nibble_particle(f, target) if f.state_name == "品定め" else None,
             )
             cmd = f.brain.decide(obs, h)
             f.last_command = cmd
@@ -622,10 +645,14 @@ class World:
                     self._alarm(f, "spooked")
                     break
 
-        # 8) エサの溶解
+        # 8) エサの溶解・バラケの粒子
         for b in self.baits:
             if b.state is BaitState.FREE and b.dissolve(h):
                 self._emit("bait_dropped", bait=b.name)
+            if self.groundbait is not None and b.particle_fraction > 0.0 and b.state is BaitState.FREE:
+                self.groundbait.release(b.dissolve_rate * b.particle_fraction * h, b.pos, b.bait_radius)
+        if self.groundbait is not None:
+            self.groundbait.step(h, self.fish, self.water_velocity)
 
         # 9) 糸切れ
         for tether in (self.main_line, self.lower_line):
@@ -694,4 +721,6 @@ class World:
             main_line_tension=self.main_line.tension, lower_line_tension=self.lower_line.tension,
             baits=baits, fish=fish, result=self.result,
             main_line_points=tuple(map(tuple, self.main_line.points(fl.point(self.main_attach_s), self.rod.tip()))),
+            particles=() if self.groundbait is None else tuple(map(tuple, self.groundbait.positions())),
+            particle_soluble=() if self.groundbait is None else tuple(self.groundbait.soluble[self.groundbait.alive]),
         )

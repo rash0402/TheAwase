@@ -350,6 +350,34 @@ class ScentParams:
 
 
 @dataclass(frozen=True)
+class GroundbaitParams:
+    """バラケ（上バリの集魚エサ）の粒子系（core/groundbait.py）。"""
+
+    enabled: bool = P(True, "-", status="ext")  # False で粒子なし（サワリの狙いはエサの手前の決め打ちに戻る）
+    on_upper: bool = P(True, "-", status="ext")  # 上バリがバラケ、下バリが食わせ（セット釣り）
+    upper_dissolve_factor: float = P(5.0, "-", status="placeholder")  # バラケのほどける速さ（bait.dissolve_rate に対する倍率）。径 8 mm が約 80 s で落ちる
+    lower_dissolve_factor: float = P(0.2, "-", status="placeholder")  # 食わせ（グルテン・ウドン等）は持ちがよく、ほとんど溶けない［経験則］
+    release_fraction: float = P(0.9, "-", status="placeholder")  # ほどけた体積のうち粒子になる割合（残りはその場で溶けて匂い）
+    parcel_volume: float = P(1.5e-9, "m^3", status="ext")  # 代表粒子 1 個が表す体積（径 8 mm のエサの約 1/180）
+    max_parcels: int = P(400, "-", status="ext")
+    density: float = P(1100.0, "kg/m^3", status="placeholder")  # 水を含んだ麸・粉の粒子
+    diameter_median: float = P(4.0e-4, "m", status="placeholder")  # 粒径の中央値（対数正規）
+    diameter_log_sigma: float = P(0.6, "-", status="placeholder")
+    diameter_min: float = P(1.0e-4, "m", status="placeholder")
+    diameter_max: float = P(2.0e-3, "m", status="placeholder")
+    fc_c1: float = P(18.0, "-", status="lit")  # Ferguson & Church (2004) の C1（Stokes）
+    fc_c2: float = P(1.0, "-", status="lit")  # 同 C2（自然粒子。滑らかな球は 0.4）
+    eddy_diffusivity: float = P(1.0e-5, "m^2/s", status="placeholder")  # 止水の池の乱れによる拡散
+    dissolve_rate: float = P(0.05, "1/s", status="placeholder")  # 粒子の可溶分が匂いとして溶ける率 k_p
+    soluble_fraction: float = P(0.7, "-", status="placeholder")  # 粒子の質量のうち溶けて匂いになる割合
+    remaining_min: float = P(0.05, "-", status="ext")  # 可溶分がこれ未満で消す
+    max_fall: float = P(1.0, "m", status="ext")  # 出たエサよりこれ以上沈んだら消す（底・タナの外）
+    update_interval: float = P(0.005, "s", status="ext")  # 粒子をまとめて進める間隔
+    flow_radius: float = P(0.15, "m", status="ext")  # 魚の流れを評価する、魚の中心からの距離
+    nibble_search: float = P(0.03, "m", status="placeholder")  # サワリで狙う粒子を探す、狙いのエサからの距離
+
+
+@dataclass(frozen=True)
 class SimParams:
     dt_phys: float = P(1.0e-3, "s", status="placeholder")
     dt_strike: float = P(1.0e-4, "s", status="placeholder")
@@ -376,6 +404,7 @@ class CoreParams:
     float: FloatParams = field(default_factory=FloatParams)
     behavior: BehaviorParams = field(default_factory=BehaviorParams)
     scent: ScentParams = field(default_factory=ScentParams)
+    groundbait: GroundbaitParams = field(default_factory=GroundbaitParams)
     sim: SimParams = field(default_factory=SimParams)
 
     @classmethod

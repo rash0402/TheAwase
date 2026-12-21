@@ -43,8 +43,10 @@ def test_temperature_scales_activity_and_stops_feeding():
     assert w.fish[0].brain.state is HeraState.CRUISE
 
 
-def _inspect_world(seed, **behavior):
-    p = CoreParams().override({"behavior": behavior}) if behavior else CoreParams()
+def _inspect_world(seed, groundbait=False, **behavior):
+    # 既定ではバラケの粒子系を切り、粒子がエサの手前にあると仮定した小吸引を見る。
+    # 実在する粒子を吸うサワリはエサから離れた粒子も吸うので、ウキの揺れがさらに小さい（調査メモ §7.16）
+    p = CoreParams().override({"behavior": behavior, "groundbait": {"enabled": groundbait}})
     w = bite_ready_world(p, seed=seed)
     w.fish[0].brain.force_state(HeraState.INSPECT, 1e9)
     return w
@@ -304,7 +306,10 @@ def test_muzu_gentle_take_sinks_float_slowly():
     """ムズッ: 活性が低いと弱く吸い込み、エサは口に残ったまま、ウキはツンより遅く小さく沈む。"""
     held, drops = 0, []
     for seed in (2, 3, 5, 8):  # 自然な寄り（投入から）。品定めの後に吸い込み方が決まる
-        p = CoreParams().override({"sim": {"seed": seed}, "behavior": {"muzu_prob": 10.0, "kizami_prob": 0.0}})
+        # バラケの粒子系を切る（両バリとも径 8 mm の団子）。粒子系があるとバラケが速く小さくなり、
+        # 弱い吸い込みで小さくなったバラケは口から抜ける（カラツン、調査メモ §7.16）。ここではムズッのしくみだけを見る
+        p = CoreParams().override({"sim": {"seed": seed}, "behavior": {"muzu_prob": 10.0, "kizami_prob": 0.0},
+                                   "groundbait": {"enabled": False}})
         w = World(p, start="cast")
         w.set_activity(0.3)  # muzu_prob·(1 − a) > 1 なので本吸い込みは必ず弱い
         ts, hs = [], []

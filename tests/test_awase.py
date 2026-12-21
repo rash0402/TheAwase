@@ -89,7 +89,8 @@ def test_hooked_fish_and_tension_path():
 @pytest.mark.slow
 def test_v5_float_signal_magnitudes():
     """V5: サワリ（品定め中の揺れ）は数 mm、保持中のアタリは 1〜3 目盛りの桁。"""
-    w = bite_ready_world(seed=1)
+    # バラケの粒子系は切る（1 s のなじみでは粒子が下バリまで届かず、サワリから食う経路が変わる。調査メモ §7.16）
+    w = bite_ready_world(CoreParams().override({"groundbait": {"enabled": False}}), seed=1)
     sim = Simulator(w)
     fish = w.fish[0]
     from theawase.core.fish.behavior import HeraState

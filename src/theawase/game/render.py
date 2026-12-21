@@ -412,6 +412,8 @@ class OverviewView:
             pygame.draw.line(surf, TIPPET_COLOR, sk, cam.w2s(*b.pos), 1)
             pygame.draw.circle(surf, (230, 200, 120), [int(v) for v in cam.w2s(*b.pos)], 3 if b.bait_diameter > 0 else 1)
         pygame.draw.circle(surf, (120, 120, 130), (int(sk[0]), int(sk[1])), 3)
+        for x, y in snap.particles:  # バラケ粒子
+            surf.set_at([int(v) for v in cam.w2s(x, y)], (200, 180, 120))
         for f in (snap.fish if show_fish else []):
             fx, fy = cam.w2s(*f.pos)
             e = np.array([math.cos(f.psi), math.sin(f.psi)])
@@ -528,6 +530,21 @@ class UnderwaterView:
         if f.flow_speed > 0.01:
             pygame.draw.line(surf, (140, 220, 255), cam.w2s(*(m + e * 0.03)), cam.w2s(*m), 1)
 
+    def _draw_particles(self, surf, cam: Camera, snap: Snapshot, size: int) -> None:
+        """バラケ粒子（代表粒子）。溶けて可溶分が減るほど薄くする。"""
+        if not snap.particles:
+            return
+        for (x, y), c in zip(snap.particles, snap.particle_soluble):
+            sx, sy = cam.w2s(x, y)
+            if not self.rect.collidepoint(sx, sy) and not self.inset.collidepoint(sx, sy):
+                continue
+            k = 0.35 + 0.65 * float(c)
+            col = (int(120 + 110 * k), int(110 + 90 * k), int(70 + 50 * k))
+            if size <= 1:
+                surf.set_at((int(sx), int(sy)), col)
+            else:
+                pygame.draw.circle(surf, col, (int(sx), int(sy)), size)
+
     def _draw_tackle(self, surf, cam: Camera, snap: Snapshot, world, bait_scale: float):
         sk = np.array(snap.sinker)
         fb = np.array(snap.float_bottom)
@@ -574,6 +591,7 @@ class UnderwaterView:
             bp = cam.w2s(*lower.pos)
             for r, sf in self._scent:
                 surf.blit(sf, (bp[0] - r, bp[1] - r))
+        self._draw_particles(surf, cam, snap, 1)
         self._draw_tackle(surf, cam, snap, world, 3.0)
         for f in snap.fish:
             prev = self._last.get(f.name)
@@ -599,6 +617,7 @@ class UnderwaterView:
         icam = Camera(self.inset, tuple(target), isc)
         surf.set_clip(self.inset)
         surf.fill((20, 44, 50), self.inset)
+        self._draw_particles(surf, icam, snap, 2)
         self._draw_tackle(surf, icam, snap, world, 1.0)
         for f in snap.fish:
             self._draw_fish(surf, icam, f)
@@ -618,6 +637,8 @@ class UnderwaterView:
             ph = f" {PHASE_TEXT.get(b.hook_phase, b.hook_phase)}" if b.hook_phase else ""
             esa = f"エサ {b.bait_diameter * 1000:.1f} mm" if b.bait_diameter > 0 else "エサなし"
             lines.append(f"{label}: {esa}  ハリス {b.tension:.3f} N  {st}{ph}")
+        if snap.particles:
+            lines.append(f"バラケ粒子 {len(snap.particles)} 個")
         for f in snap.fish:
             lines.append(f"魚: {f.state}  口 {f.gape * 1000:.1f} mm  吸込流 {f.flow_speed:+.2f} m/s")
         for ln in lines:

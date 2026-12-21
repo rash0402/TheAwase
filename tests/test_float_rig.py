@@ -63,7 +63,7 @@ def test_najimi_float_sinks_as_baits_hang(params):
 
 def test_bait_dissolution_raises_float(params):
     """エサ落ち: エサが溶けるとトップが戻り、溶けきるとエサ無しの露出に近づく。"""
-    p = params.override({"bait": {"dissolve_rate": 0.5}})
+    p = params.override({"bait": {"dissolve_rate": 0.5}, "groundbait": {"enabled": False}})  # 両バリ同じ速さで溶かす
     w = World(p, with_fish=False)
     w.run(1.0)
     m0 = w.float.exposure_marks()

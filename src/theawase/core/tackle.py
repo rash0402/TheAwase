@@ -130,6 +130,8 @@ class BaitHook(PointBody):
         self.state = BaitState.FREE
         self.holder = None  # 咥えている魚
         self.dissolve_rate = 0.0  # 直近の溶解速度 [m^3/s]（匂いの湧き出し）
+        self.dissolve_factor = 1.0  # 溶解率の倍率（バラケは食わせより速くほどける）
+        self.particle_fraction = 0.0  # 溶けた体積のうちバラケ粒子になる割合（残りが匂いの湧き出し）
 
     @property
     def hook_volume(self) -> float:
@@ -170,7 +172,7 @@ class BaitHook(PointBody):
             self.dissolve_rate = 0.0
             return False
         rel = float(math.hypot(*(self.vel - self.water_velocity)))
-        rate = self.bait_p.dissolve_rate * self.bait_volume * (1.0 + rel / self.bait_p.dissolve_flow_ref)
+        rate = self.dissolve_factor * self.bait_p.dissolve_rate * self.bait_volume * (1.0 + rel / self.bait_p.dissolve_flow_ref)
         self.dissolve_rate = rate
         self.bait_volume -= rate * dt
         if self.bait_diameter < self.bait_p.min_diameter:

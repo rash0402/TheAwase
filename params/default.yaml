@@ -216,6 +216,30 @@ scent:
   diffusivity: {value: 0.0002, unit: m^2/s, status: placeholder}
   decay_length: {value: 0.6, unit: m, status: placeholder}
 
+groundbait:
+  enabled: {value: true, unit: '-', status: ext}
+  on_upper: {value: true, unit: '-', status: ext}
+  upper_dissolve_factor: {value: 5.0, unit: '-', status: placeholder}
+  lower_dissolve_factor: {value: 0.2, unit: '-', status: placeholder}
+  release_fraction: {value: 0.9, unit: '-', status: placeholder}
+  parcel_volume: {value: 1.5e-09, unit: m^3, status: ext}
+  max_parcels: {value: 400, unit: '-', status: ext}
+  density: {value: 1100.0, unit: kg/m^3, status: placeholder}
+  diameter_median: {value: 0.0004, unit: m, status: placeholder}
+  diameter_log_sigma: {value: 0.6, unit: '-', status: placeholder}
+  diameter_min: {value: 0.0001, unit: m, status: placeholder}
+  diameter_max: {value: 0.002, unit: m, status: placeholder}
+  fc_c1: {value: 18.0, unit: '-', status: lit}
+  fc_c2: {value: 1.0, unit: '-', status: lit}
+  eddy_diffusivity: {value: 1.0e-05, unit: m^2/s, status: placeholder}
+  dissolve_rate: {value: 0.05, unit: 1/s, status: placeholder}
+  soluble_fraction: {value: 0.7, unit: '-', status: placeholder}
+  remaining_min: {value: 0.05, unit: '-', status: ext}
+  max_fall: {value: 1.0, unit: m, status: ext}
+  update_interval: {value: 0.005, unit: s, status: ext}
+  flow_radius: {value: 0.15, unit: m, status: ext}
+  nibble_search: {value: 0.03, unit: m, status: placeholder}
+
 sim:
   dt_phys: {value: 0.001, unit: s, status: placeholder}
   dt_strike: {value: 0.0001, unit: s, status: placeholder}
