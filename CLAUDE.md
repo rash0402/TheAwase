@@ -37,6 +37,8 @@ theawase-sim --seconds 30   # ヘッドレス実行
 - 道糸（竿先〜ウキ足）は `mainline.SinkingLine`: 沈む多リンク（見かけ重量・付加質量・Re 依存の Morison 抗力）を後退オイラーで積分。
   既定の構えは穂先を水深約 10 cm に入れる。`line.main_line_model: straight` で従来の一直線の片側ばねに戻せる。
 - バラケ（上バリ）の粒子は `groundbait.Groundbait`: 沈降（Ferguson & Church 2004）＋魚の流れ＋乱れで動き、匂いの湧き出しになる。サワリは実在する粒子を吸う（`groundbait.enabled: false` で従来の仮定）。
+- 魚の流れ（`World.water_velocity_many`）: 魚体の双極子流・後流の渦輪と呼吸（`core/wake.py`）は 3D で求めて竿の面へ、吸い込み流は魚の面の 2D。
+  ハリス・ウキ〜オモリ・道糸の抗力は水に対する相対速度で計算する。魚体がハリス・ウキ〜オモリを通ると体の脇を回る経路で張力を出す（`World._contact_detour`）。
 - 口内のハリと組織の接触は `hooking.GeometricPunctureMouth` が `dt_strike`（0.1 ms）で解く。
 - `simulator.Simulator` は描画フレームと物理刻みを分離し、手元入力をフレーム間で線形補間する。
 - 差し替え点: 行動層（`World(brain_factory=...)`）、口内・フッキング（`mouth_factory=...`）、吸い込み（`Fish(suction=...)`）。
