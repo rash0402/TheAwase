@@ -99,3 +99,13 @@ def test_photo_fish_sprite_loads_and_draws():
         art.draw(surf, (400, 300), psi, 1200.0, 0.1 * k, swim=0.5, state="吸い込み", gape=gape)
     # 何か描かれている（中央付近が透明でない）
     assert surf.get_at((400, 300)).a > 0
+
+
+def test_game_yaml_matches_code_defaults():
+    """params/game.yaml の値はコードの既定値と一致する（どちらかだけ変えると気づける）。"""
+    from theawase.game.config import DEFAULT_PATH, InputConfig, load_game_config
+
+    assert DEFAULT_PATH.exists()
+    inp, scfg = load_game_config()
+    assert inp == InputConfig()
+    assert scfg == SessionConfig()

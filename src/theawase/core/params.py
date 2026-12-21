@@ -43,6 +43,9 @@ class EnvParams:
     nu_w: float = P(1.0e-6, "m^2/s", status="standard")
     g: float = P(9.81, "m/s^2", status="standard")
     surface_tension: float = P(0.072, "N/m", status="standard")  # 拡張: ウキ喫水線
+    # 水温。魚の活性（行動の速さ・頻度）だけに効かせる。吸引の運動学（t_g, U_max）は変えない:
+    # 魚の捕食運動学は水温への依存が小さいという報告がある（Turingan & Sloan 2016, Q10≈1、コイ科ではない）
+    water_temp: float = P(18.0, "degC", status="ext")
 
 
 # ---------------------------------------------------------------------------
@@ -119,7 +122,7 @@ class ExpelParams:
 @dataclass(frozen=True)
 class BaitParams:
     diameter: float = P(0.008, "m", status="placeholder")
-    density: float = P(1070.0, "kg/m^3", status="placeholder")  # 細いトップでなじみ幅が数目盛りになるよう調整
+    density: float = P(1020.0, "kg/m^3", status="placeholder")  # なじみ幅が約3目盛りになる値。グルテンは軽くなじみが浅い（marukyu、経験則）
     drag_coeff: float = P(0.47, "-", status="standard")  # 参考値（実装は Re 依存の Clift–Gauvin 式）
     added_mass_coeff: float = P(0.5, "-", status="lit")
     dissolve_rate: float = P(0.01, "1/s", status="placeholder")  # 体積の減衰率 k_m
@@ -180,9 +183,27 @@ class LineParams:
     # --- 拡張 ---
     tippet_upper_length: float = P(0.35, "m", status="ext")  # 上バリス（2本バリ）
     main_break: float = P(19.6, "N", status="placeholder")
-    air_length: float = P(3.30, "m", status="ext")  # 竿先〜ウキトップの自然長
+    air_length: float = P(2.60, "m", status="ext")  # 竿先〜ウキ足の直線距離の基準（初期配置: 直線距離 = initial_slack_ratio × これ）
     float_to_sinker: float = P(0.80, "m", status="ext")  # ウキ足〜オモリ（≒タナ）
     initial_slack_ratio: float = P(0.97, "-", status="ext")  # 初期配置: 竿先〜トップ距離 / 自然長
+    # --- 沈む道糸（多リンク、core/mainline.py） ---
+    main_line_model: str = P("sinking", "-", status="ext")  # straight=一直線の片側ばね（従来）, sinking=沈む多リンク
+    main_density: float = P(1140.0, "kg/m^3", status="standard")  # ナイロン
+    main_links: int = P(16, "-", status="ext")  # 竿先〜ウキ足の区間数
+    main_tangent_drag_coeff: float = P(0.02, "-", status="placeholder")  # 軸方向の摩擦抗力係数
+    # 法線抗力係数 C_D = a·Re^b（Re は糸径基準、1〜1e4 に制限）。山邉・熊本・西原（精密工学会誌 71(11), 2005）の同定式、
+    # 山邉ら（同 72(7):895–902, 2006）式 (13) に引用。a=0 なら normal_drag_coeff（一定）を使う
+    main_cd_coeff: float = P(4.4123, "-", status="lit")
+    main_cd_exponent: float = P(-0.2027, "-", status="lit")
+    # 低 Re の下限: C_D = max(上の式, White の円柱近似 1 + 10 Re^(-2/3))。山邉らの式は Re ≈ 20 以上（アワセの速さ）で同定され、
+    # 沈む糸の Re ≈ 1 では C_D を約 1/3 に見積もる（Lamb 1911 の理論・Tritton 1959 の実測は C_D ≈ 11〜14）。False で従来どおり
+    main_cd_white_floor: bool = P(True, "-", status="lit")
+    # ウキ下の道糸・ハリスの法線抗力にも上の Re 依存の C_D を使う（False で normal_drag_coeff 一定。低 Re で約 1/10 に過小）
+    tether_cd_re: bool = P(True, "-", status="lit")
+    main_added_mass_coeff: float = P(1.0, "-", status="standard")  # 円柱の法線方向の付加質量係数
+    main_sink_depth: float = P(0.20, "m", status="placeholder")  # 初期配置で沈めた道糸の最深部の水深（道糸を沈める）
+    main_sink_span: float = P(0.5, "-", status="placeholder")  # 最深部の位置（ウキ足から竿先までの水平距離に対する比）
+    main_entry_span: float = P(0.15, "-", status="placeholder")  # 水面に出る点の位置（竿先からの水平距離の比）
     sinker_density: float = P(11340.0, "kg/m^3", status="standard")
     sinker_drag_shape_factor: float = P(1.5, "-", status="placeholder")
     sinker_added_mass_coeff: float = P(0.5, "-", status="standard")
@@ -196,8 +217,11 @@ class RodParams:
     zeta: float = P(0.05, "-", status="placeholder")
     # --- 拡張 ---
     prbm_gamma: float = P(0.85, "-", status="lit")  # 擬似剛体モデルの特性半径係数（Howell 2001）
-    pivot: tuple[float, float] = P((0.0, 1.0), "m", status="ext")
-    angle: float = P(0.1745, "rad", status="ext")  # 初期仰角（10°）
+    pivot: tuple[float, float] = P((0.0, 0.5), "m", status="ext")  # 竿掛けの位置
+    angle: float = P(-0.167, "rad", status="empirical")  # 初期仰角。穂先が水深約 10 cm に入る（穂先は 10 cm 以上沈める、両うどんのヘラブナ釣り 2022）
+    # 穂先の水中部分の抵抗（法線方向の Morison 抗力。C_D は道糸と同じ Re の式 line.main_cd_*）。0 で無効
+    tip_diameter: float = P(1.0e-3, "m", status="placeholder")  # 穂先付近の竿の外径（へら竿の穂先 約 0.8〜1.2 mm と仮定）
+    water_drag_points: int = P(8, "-", status="ext")  # 水中部分を分ける積分点の数
 
 
 @dataclass(frozen=True)
@@ -255,7 +279,13 @@ class BehaviorParams:
     inspect_sway_period: float = P(1.6, "s", status="placeholder")
     strike_distance: float = P(0.008, "m", status="placeholder")  # 吸い込みを始める口〜エサ中心距離
     strike_speed: float = P(0.05, "m/s", status="placeholder")
-    hold_style_weights: tuple[float, float, float] = P((0.6, 0.2, 0.2), "-", status="placeholder")  # ツン・食い上げ・消し込み
+    # 取り込み後の事後動作 m ∈ (stay, rise, dive, back) の基準確率 p0(m)（文書 v0.2 §4.4 の softmax）
+    hold_motion_prior: tuple[float, float, float, float] = P((0.55, 0.2, 0.15, 0.1), "-", status="placeholder")
+    motion_k_activity: float = P(2.0, "-", status="placeholder")  # k_a: 活性が高いほど rise/dive が増える（符号のみ経験則）
+    motion_k_bottom: float = P(1.0, "-", status="placeholder")  # k_b: 底釣りでは食い上げ（rise）が増える（符号のみ経験則）
+    activity_mean: float = P(0.5, "-", status="placeholder")  # ā: 活性の基準値
+    bottom_fishing: bool = P(False, "-", status="ext")  # I_b: 底釣りなら true（現在の仕掛けは宙釣り）
+    hold_back_speed: float = P(0.03, "m/s", status="placeholder")  # 事後動作 back（咥えて後ずさり）の速さ
     hold_down_speed: float = P(0.03, "m/s", status="placeholder")
     hold_up_speed: float = P(0.04, "m/s", status="placeholder")
     hold_dive_speed: float = P(0.15, "m/s", status="placeholder")
@@ -272,12 +302,84 @@ class BehaviorParams:
     p_rise_then_dive: float = P(0.5, "-", status="placeholder")  # 上昇の後に潜行（引き込み）へ移る確率 p_rd（文書 v0.2 §4.4）
     # 吐き出しがうまくいかないとき（ハリが口唇に掛かっている等）は首を振って外す
     spit_timeout: float = P(0.5, "s", status="placeholder")
+    # --- 2026-12-19 調査で追加（docs/research/hera_feeding.md） ---
+    # 水温と活性: 活性 a = clip(hunger · Q10^((T − T_ref)/10), 0, 1)。T < T_min では寄らない
+    activity_q10: float = P(2.0, "-", status="placeholder")  # 行動の速さ・頻度の温度係数（代謝の一般的な値を仮置き）
+    activity_temp_ref: float = P(20.0, "degC", status="placeholder")
+    feeding_temp_min: float = P(4.0, "degC", status="empirical")  # エサを食べる限界水温（マルキユー基礎知識 01、経験則）
+    # サワリ: 品定め中に、エサの周りに漂うバラケ・溶けた粒子を小さく吸う（ポアソン過程、文書 v0.2 §4.4 の ν_bara）。
+    # ヘラブナは鰓耙 106〜120 本の濾過食者で、コイ科は浮遊粒子を低強度の吸い込みの繰り返しで摂る（Sibbing 1984 の gulping）
+    nibble_rate: float = P(1.2, "1/s", status="placeholder")  # ν_bara（活性 a を掛ける）
+    nibble_intensity: float = P(0.5, "-", status="placeholder")  # 小吸引の強さ（U_max と開口の増分に掛ける比）
+    nibble_reach: float = P(0.010, "m", status="placeholder")  # 小吸引で狙う粒子の、エサ中心からの距離
+    # 飲み込み: 保持中にハザード λ_sw·a で起き、エサとハリを口腔の奥へ運ぶ（文書 v0.2 §4.4）
+    swallow_rate: float = P(0.4, "1/s", status="placeholder")
+    # 吐き出しの後の再吸い込み: 同じエサを繰り返し咥えては吐く（味の評価の繰り返し）。確率に活性 a を掛ける
+    regrasp_prob: float = P(0.6, "-", status="placeholder")
+    # ウワズリ: 空振り・すっぽ抜け・エサが目の前で跳ねたときに警戒し、泳層が浮く（文書 v0.2 §4.3 の Δc_miss, Δy_uw）
+    miss_caution_gain: float = P(0.15, "-", status="placeholder")
+    miss_rise: float = P(0.05, "m", status="placeholder")
+    spook_speed: float = P(0.3, "m/s", status="placeholder")  # 魚の口から spook_radius 以内でエサがこれより速く動くと驚く
+    spook_radius: float = P(0.15, "m", status="placeholder")
+    mood_recovery: float = P(0.3, "-", status="placeholder")  # 1 投ごとに警戒・浮きが元へ戻る割合
+    # 回頭（ピッチ）の速さの上限。逃走以外の全状態で体軸角の指令をこの速さで動かす（0 で無制限）
+    max_turn_rate: float = P(1.0, "rad/s", status="placeholder")
+    # 誘い（竿でウキを 1〜2 目盛り沈めて戻す）: 品定め中にエサが lure_speed_min〜spook_speed で動くと、
+    # 確率 lure_response·a で品定めを切り上げ、lure_delay 後に吸い込む（誘いの一拍後のチクッ: マルキユー基本テクニック 15）
+    lure_speed_min: float = P(0.01, "m/s", status="placeholder")
+    lure_response: float = P(0.7, "-", status="placeholder")
+    lure_delay: float = P(0.4, "s", status="empirical")
+    # --- 2026-12-20 追加: 刻み・ムズッ（docs/research/hera_feeding.md §7.13） ---
+    # ムズッ: 活性が低いと、確率 muzu_prob·(1 − a) で弱く吸い込む（口は大きく開け、流速だけ muzu_scale 倍）。
+    # エサが口の奥へ速く運ばれないので、ハリスがオモリを鋭く引かず、ウキは押さえるように小さく沈む
+    # （経験則: 決めアタリの「ムズッ」は半目盛り〜1目盛り、寒い時期・底釣りで多い）。
+    # 0.55 以下ではハリスの張力に負けてエサが口から抜ける（2026-12-20 の試行）
+    muzu_prob: float = P(1.0, "-", status="placeholder")
+    muzu_scale: float = P(0.65, "-", status="placeholder")
+    # 刻み: 取り込み後に「その場」を選んだとき、確率 kizami_prob で咥えたまま頭を小刻みに沈める
+    # （周期 1/kizami_rate のうち kizami_duty の間だけ kizami_speed で沈む）。保持は kizami_hold_factor 倍に延びる。
+    # ハリスが張ったまま魚が段々に沈むので、ウキが小刻みに沈む（経験則「刻み・もぐもぐ・押さえ込み」）。
+    # 周期はコイの口内処理での流れの反転周期 0.58 ± 0.12 s（Provini et al. 2022）から 1/0.58 ≈ 1.7 Hz とした。
+    # 口内処理の周期で頭も動くというのは仮定。頭の動きの大きさ・刻みの起きる確率は仮置き
+    kizami_prob: float = P(0.4, "-", status="placeholder")
+    kizami_rate: float = P(1.7, "1/s", status="derived")
+    kizami_duty: float = P(0.4, "-", status="placeholder")
+    kizami_speed: float = P(0.05, "m/s", status="placeholder")
+    kizami_hold_factor: float = P(3.0, "-", status="placeholder")
 
 
 @dataclass(frozen=True)
 class ScentParams:
     diffusivity: float = P(2.0e-4, "m^2/s", status="placeholder")
     decay_length: float = P(0.6, "m", status="placeholder")
+
+
+@dataclass(frozen=True)
+class GroundbaitParams:
+    """バラケ（上バリの集魚エサ）の粒子系（core/groundbait.py）。"""
+
+    enabled: bool = P(True, "-", status="ext")  # False で粒子なし（サワリの狙いはエサの手前の決め打ちに戻る）
+    on_upper: bool = P(True, "-", status="ext")  # 上バリがバラケ、下バリが食わせ（セット釣り）
+    upper_dissolve_factor: float = P(5.0, "-", status="placeholder")  # バラケのほどける速さ（bait.dissolve_rate に対する倍率）。径 8 mm が約 80 s で落ちる
+    lower_dissolve_factor: float = P(0.2, "-", status="placeholder")  # 食わせ（グルテン・ウドン等）は持ちがよく、ほとんど溶けない［経験則］
+    release_fraction: float = P(0.9, "-", status="placeholder")  # ほどけた体積のうち粒子になる割合（残りはその場で溶けて匂い）
+    parcel_volume: float = P(1.5e-9, "m^3", status="ext")  # 代表粒子 1 個が表す体積（径 8 mm のエサの約 1/180）
+    max_parcels: int = P(400, "-", status="ext")
+    density: float = P(1100.0, "kg/m^3", status="placeholder")  # 水を含んだ麸・粉の粒子
+    diameter_median: float = P(4.0e-4, "m", status="placeholder")  # 粒径の中央値（対数正規）
+    diameter_log_sigma: float = P(0.6, "-", status="placeholder")
+    diameter_min: float = P(1.0e-4, "m", status="placeholder")
+    diameter_max: float = P(2.0e-3, "m", status="placeholder")
+    fc_c1: float = P(18.0, "-", status="lit")  # Ferguson & Church (2004) の C1（Stokes）
+    fc_c2: float = P(1.0, "-", status="lit")  # 同 C2（自然粒子。滑らかな球は 0.4）
+    eddy_diffusivity: float = P(1.0e-5, "m^2/s", status="placeholder")  # 止水の池の乱れによる拡散
+    dissolve_rate: float = P(0.05, "1/s", status="placeholder")  # 粒子の可溶分が匂いとして溶ける率 k_p
+    soluble_fraction: float = P(0.7, "-", status="placeholder")  # 粒子の質量のうち溶けて匂いになる割合
+    remaining_min: float = P(0.05, "-", status="ext")  # 可溶分がこれ未満で消す
+    max_fall: float = P(1.0, "m", status="ext")  # 出たエサよりこれ以上沈んだら消す（底・タナの外）
+    update_interval: float = P(0.005, "s", status="ext")  # 粒子をまとめて進める間隔
+    flow_radius: float = P(0.15, "m", status="ext")  # 魚の流れを評価する、魚の中心からの距離
+    nibble_search: float = P(0.03, "m", status="placeholder")  # サワリで狙う粒子を探す、狙いのエサからの距離
 
 
 @dataclass(frozen=True)
@@ -307,6 +409,7 @@ class CoreParams:
     float: FloatParams = field(default_factory=FloatParams)
     behavior: BehaviorParams = field(default_factory=BehaviorParams)
     scent: ScentParams = field(default_factory=ScentParams)
+    groundbait: GroundbaitParams = field(default_factory=GroundbaitParams)
     sim: SimParams = field(default_factory=SimParams)
 
     @classmethod

@@ -18,11 +18,25 @@ MU = 0.5
 SEEDS = range(6)
 
 
-def _trial(seed, after_suction, duration, d_angle=0.12, mu=MU):
-    w = bite_ready_world(CoreParams().override({"hook": {"mu_point": mu}}), seed=seed)
+# アワセ: 竿を 0.3 rad（穂先で約 1 m）立てる。穂先を水中に入れた構えで沈んだ道糸のたるみを取るにはこの程度要る
+# （0.12 rad / 0.08 s では、ウキが潜るだけでハリまで届かない。調査メモ §7.9）
+D_ANGLE = 0.3
+SHARP = 0.15
+
+
+def _trial(seed, after_suction, duration, d_angle=D_ANGLE, mu=MU):
+    """吸い込み開始から after_suction 秒後に竿を立てる。負なら吸い込み開始より前（同じシードで時刻を先に求める）。"""
+    p = CoreParams().override({"hook": {"mu_point": mu}})
+    w = bite_ready_world(p, seed=seed)
     sim = Simulator(w)
     assert run_until(sim, lambda w: w.fish[0].suction.phase.value == "suction", 2.0)
-    run_until(sim, lambda w: False, after_suction)
+    if after_suction < 0.0:
+        t_s = w.t
+        w = bite_ready_world(p, seed=seed)
+        sim = Simulator(w)
+        run_until(sim, lambda w: w.t >= t_s + after_suction - 1e-9, 3.0)
+    else:
+        run_until(sim, lambda w: False, after_suction)
     t0 = awase(sim, d_angle, duration)
     return classify_awase(w.events, t0, 0.6), w
 
@@ -31,28 +45,30 @@ def _trial(seed, after_suction, duration, d_angle=0.12, mu=MU):
 def test_v7_timing_orders_outcomes():
     """V7: 早すぎ→すっぽ抜け、適正→口掛かり、遅すぎ→空振り（時間窓は書き込んでいない）。
 
-    時刻は吸い込み開始から。竿の動きがハリに届くまでの伝達遅れ（約 0.1 s）があるので、
-    プレイヤーにとっての適正窓は物理的な窓より前にずれる（文書 §8）。
+    時刻は吸い込み開始から。竿の動きがハリに届くまでの伝達遅れ（沈んだ道糸で約 0.19 s）があるので、
+    プレイヤーにとっての適正窓は物理的な窓より前にずれる（文書 §8）。早すぎは吸い込み開始の 0.1 s 前に竿を立てる。
     """
     res = collections.defaultdict(collections.Counter)
     seeds = range(10)
     for seed in seeds:
-        for label, t in (("early", 0.0), ("good", 0.15), ("late", 1.5)):
-            r, _ = _trial(seed, t, 0.08)
+        for label, t in (("early", -0.1), ("good", 0.15), ("late", 1.5)):
+            r, _ = _trial(seed, t, SHARP)
             res[label][r] += 1
     n = len(seeds)
     # 早すぎでも稀に掛かる（2026-12-19 の姿勢制限後は 10 回中 2 回）。適正より明確に少なければよい
     assert res["early"]["hooked"] <= n // 4 and res["early"]["slipped"] >= n - 3
     assert res["early"]["hooked"] < res["good"]["hooked"]
     assert res["good"]["hooked"] >= n // 2 + 1
-    assert res["late"]["miss"] >= n - 1 and res["late"]["hooked"] == 0
+    # 遅すぎ（1.5 s）はほぼ空振り。刻み（咥えたまま長く処理する、2026-12-20 追加）で保持が延びた魚には
+    # まだ掛かりうるので、口掛かりは 1 回まで許す（10 シード中 1 回）
+    assert res["late"]["miss"] >= n - 1 and res["late"]["hooked"] <= 1
 
 
 @pytest.mark.slow
 def test_slow_lift_slips_where_sharp_hooks():
     """同じ時刻でも、ゆっくり聞き上げると口掛かりが減る（張力で吐かれる・破断前に外れる）。"""
-    sharp = sum(_trial(s, 0.15, 0.08)[0] == "hooked" for s in SEEDS)
-    slow = sum(_trial(s, 0.15, 0.6)[0] == "hooked" for s in SEEDS)
+    sharp = sum(_trial(s, 0.15, SHARP)[0] == "hooked" for s in SEEDS)
+    slow = sum(_trial(s, 0.15, 1.0)[0] == "hooked" for s in SEEDS)
     assert sharp > slow
 
 
@@ -60,7 +76,7 @@ def test_slow_lift_slips_where_sharp_hooks():
 def test_hooked_fish_and_tension_path():
     """口掛かりしたとき、張力は竿→道糸→ウキ→オモリ→ハリスの経路で伝わり、合わせ切れしない。"""
     for seed in SEEDS:
-        r, w = _trial(seed, 0.15, 0.08)
+        r, w = _trial(seed, 0.15, SHARP)
         if r == "hooked":
             ev = next(e for e in w.events if e.kind == "hooked")
             assert ev.detail["contact"] in ("lip", "wall")
@@ -73,24 +89,49 @@ def test_hooked_fish_and_tension_path():
 @pytest.mark.slow
 def test_v5_float_signal_magnitudes():
     """V5: サワリ（品定め中の揺れ）は数 mm、保持中のアタリは 1〜3 目盛りの桁。"""
-    w = bite_ready_world(seed=1)
+    # バラケの粒子系は切る（1 s のなじみでは粒子が下バリまで届かず、サワリから食う経路が変わる。調査メモ §7.16）
+    w = bite_ready_world(CoreParams().override({"groundbait": {"enabled": False}}), seed=1)
     sim = Simulator(w)
     fish = w.fish[0]
     from theawase.core.fish.behavior import HeraState
 
     fish.brain.force_state(HeraState.INSPECT, 3.0)
-    sawari = []
-    for _ in range(3000):
+    sawari, hold = [], []
+    for k in range(3000):
         sim.advance(sim.dt)
-        sawari.append(w.float.exposure_length())
-    sawari = np.array(sawari[500:]) * 1e3
+        state = fish.state_name
+        if state == "品定め" and k >= 500:
+            sawari.append(w.float.exposure_length())
+        elif state == "保持":
+            hold.append(w.float.exposure_length())
+        elif hold:
+            break  # 小吸引からそのまま食った場合は、その保持をアタリとして使う
+    sawari = np.array(sawari) * 1e3
     detrended = sawari - np.polyval(np.polyfit(np.arange(len(sawari)), sawari, 1), np.arange(len(sawari)))
-    assert 0.1 < np.ptp(detrended) < 10.0  # 数 mm
+    # 品定め中の揺れは数 mm 以下（下限は小吸引のサワリとして test_feeding_behavior の V5 で確かめる。
+    # このシードでは小吸引からすぐ食うので、品定めの区間が短く揺れも小さい）
+    assert np.ptp(detrended) < 10.0
 
-    assert run_until(sim, lambda w: w.fish[0].state_name == "保持", 10.0)
-    hold = []
-    while fish.state_name == "保持":
-        sim.advance(sim.dt)
-        hold.append(w.float.exposure_length())
+    if not hold:
+        assert run_until(sim, lambda w: w.fish[0].state_name == "保持", 10.0)
+        while fish.state_name == "保持":
+            sim.advance(sim.dt)
+            hold.append(w.float.exposure_length())
     marks = np.ptp(hold) / w.params.float.mark_spacing
     assert 0.3 < marks < 6.0
+
+
+@pytest.mark.slow
+def test_strike_reaches_hook_one_minute_after_cast():
+    """投入から 60 s 待っても、沈んだ道糸のたるみを竿 0.3 rad のアワセで取りきってハリが掛かる。
+
+    以前は糸の C_D を低 Re に外挿して沈む速さが約 1.8 倍、ウキ下の糸の抵抗が約 1/10 で、
+    ウキが約 0.55 cm/s で手前へ寄り、45 s 以降は 6 シードとも掛からなかった（調査メモ §7.17）。
+    """
+    p = CoreParams().override({"hook": {"mu_point": MU}})
+    w = bite_ready_world(p, seed=0, settle=60.0)
+    sim = Simulator(w)
+    run_until(sim, lambda w: w.fish[0].suction.phase.value == "suction", 2.0)
+    run_until(sim, lambda w: False, 0.15)
+    t0 = awase(sim, D_ANGLE, SHARP)
+    assert classify_awase(w.events, t0, 0.6) == "hooked"

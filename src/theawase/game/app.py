@@ -28,6 +28,7 @@ import pygame
 from theawase.core.params import CoreParams, load_params
 from theawase.game import fonts
 from theawase.game.render import SUBTEXT, TEXT, CatchShow, FloatProfile, FloatView, OverviewView, UnderwaterView, text
+from theawase.game.config import load_game_config
 from theawase.game.session import GameSession, Phase, SessionConfig
 
 WINDOW = (1280, 720)
@@ -40,14 +41,15 @@ RESULT_COLOR = {
 HELP_LINES = [
     "マウスを上へ動かすと竿が立つ。素早く上げるとアワセ。",
     "ウキのトップの動き（ナジミ・サワリ・アタリ）を読んで合わせる。",
-    "Space: 回収→新しいエサで打ち返し　Tab: 水中ビュー　P: 一時停止　F: 全画面　H: 説明　Esc: 終了",
+    "↑↓: 魚の活性（左上のバー）　Space: 回収→新しいエサで打ち返し",
+    "Tab: 水中ビュー　P: 一時停止　F: 全画面　H: 説明　Esc: 終了",
 ]
 
 
 class DemoBot:
     """動作確認用の自動アワセ（--demo）。魚がエサを吸い込んだら少し待って竿を立てる。"""
 
-    def __init__(self, delay: float = 0.15, d_angle: float = 0.14, duration: float = 0.08):
+    def __init__(self, delay: float = 0.15, d_angle: float = 0.3, duration: float = 0.15):
         self.delay, self.d_angle, self.duration = delay, d_angle, duration
         self.t_cap = None
         self.t_lift = None
@@ -69,7 +71,7 @@ class DemoBot:
 
 
 class App:
-    def __init__(self, session: GameSession, show_underwater: bool = True, sensitivity: float = 1000.0,
+    def __init__(self, session: GameSession, show_underwater: bool = True, sensitivity: float = 350.0,
                  rest_band: float = 14.0):
         self.session = session
         self.show_underwater = show_underwater
@@ -137,6 +139,9 @@ class App:
                 self._try_arm()
             elif k == pygame.K_p:
                 self.paused = not self.paused
+            elif k in (pygame.K_UP, pygame.K_DOWN):
+                step = self.session.cfg.activity_step
+                self.session.set_activity(self.session.activity + (step if k == pygame.K_UP else -step))
             elif k == pygame.K_h:
                 self.show_help = not self.show_help
             elif k == pygame.K_f:
@@ -179,7 +184,7 @@ class App:
         """手元の竿角（プレイヤー自身の手の位置。タイミングの表示ではない）。"""
         s = self.session
         lo, hi = s.angle_limits
-        r = pygame.Rect(16, 110, 10, self.float_view.rect.h - 150)
+        r = pygame.Rect(16, 124, 10, self.float_view.rect.h - 164)
         pygame.draw.rect(scr, (40, 50, 50), r)
         a = s.world.rod.hand_angle
         u = (a - lo) / (hi - lo)
@@ -188,6 +193,20 @@ class App:
         pygame.draw.line(scr, (120, 140, 140), (r.left - 4, y_rest), (r.right + 4, y_rest), 1)
         pygame.draw.rect(scr, (220, 200, 150), pygame.Rect(r.left - 3, int(y) - 3, r.w + 6, 6))
         text(scr, "竿", (r.centerx, r.top - 4), 13, SUBTEXT, anchor="midbottom")
+
+    def _draw_activity(self, scr) -> None:
+        """魚の活性バー（↑↓ で変える）。"""
+        a = self.session.activity
+        x, y, w, h = 12, 80, 110, 9
+        text(scr, "活性", (x, y + h // 2), 13, SUBTEXT, anchor="midleft")
+        r = pygame.Rect(x + 34, y, w, h)
+        pygame.draw.rect(scr, (40, 50, 50), r)
+        fill = pygame.Rect(r.left, r.top, int(round(a * r.w)), r.h)
+        col = (int(120 + 110 * a), int(170 - 40 * a), int(200 - 140 * a))
+        pygame.draw.rect(scr, col, fill)
+        pygame.draw.rect(scr, (110, 125, 125), r, 1)
+        label = "低い" if a < 0.34 else ("高い" if a > 0.66 else "ふつう")
+        text(scr, f"{a:.1f} {label}", (r.right + 8, y + h // 2), 12, SUBTEXT, anchor="midleft")
 
     def _draw_status(self, scr) -> None:
         """結果やお知らせは全体図パネルの右上に控えめに出す（ウキには重ねない）。"""
@@ -226,6 +245,7 @@ class App:
         if miss_line:
             text(scr, miss_line, (12, 62), 13, SUBTEXT)
         self._draw_rod_meter(scr)
+        self._draw_activity(scr)
         self._draw_status(scr)
 
         if not self.armed:
@@ -281,8 +301,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--params", nargs="*", default=[], help="物理パラメータ YAML / JSON（複数指定で後のものが優先）")
     ap.add_argument("--seed", type=int, default=None, help="乱数シード（省略時は時刻から）")
     ap.add_argument("--hide-underwater", action="store_true", help="水中ビューを隠して起動（本番モード）")
-    ap.add_argument("--sensitivity", type=float, default=1000.0, help="マウス感度: 竿 1 rad あたりの移動量 [px]（小さいほど敏感）")
-    ap.add_argument("--rest-band", type=float, default=14.0, help="竿掛けの遊び: 構えた高さから上下この px までは竿が動かない")
+    ap.add_argument("--game-config", default=None, help="操作の設定 YAML（省略時は params/game.yaml）")
+    ap.add_argument("--sensitivity", type=float, default=None, help="マウス感度: 竿 1 rad あたりの移動量 [px]（小さいほど敏感）。設定ファイルより優先")
+    ap.add_argument("--activity", type=float, default=None, help="魚の活性 0〜1 の初期値。設定ファイルより優先")
+    ap.add_argument("--rest-band", type=float, default=None, help="竿掛けの遊び: 構えた高さから上下この px までは竿が動かない。設定ファイルより優先")
     # 動作確認用
     ap.add_argument("--demo", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--frames", type=int, default=None, help=argparse.SUPPRESS)
@@ -295,8 +317,13 @@ def main(argv: list[str] | None = None) -> int:
     seed = a.seed if a.seed is not None else int(time.time()) % 100000
     pygame.display.init()  # 音は使わないのでミキサーは初期化しない
     pygame.font.init()
-    session = GameSession(params, SessionConfig(), seed=seed)
-    app = App(session, show_underwater=not a.hide_underwater, sensitivity=a.sensitivity, rest_band=a.rest_band)
+    inp, scfg = load_game_config(a.game_config)
+    if a.activity is not None:
+        scfg.activity = a.activity
+    session = GameSession(params, scfg, seed=seed)
+    app = App(session, show_underwater=not a.hide_underwater,
+              sensitivity=a.sensitivity if a.sensitivity is not None else inp.sensitivity,
+              rest_band=a.rest_band if a.rest_band is not None else inp.rest_band)
     try:
         app.run(max_frames=a.frames, screenshot=a.screenshot, demo=DemoBot() if a.demo else None,
                 fixed_dt=a.fixed_dt, screenshot_at=a.screenshot_at)

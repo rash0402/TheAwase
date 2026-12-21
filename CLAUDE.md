@@ -15,7 +15,7 @@ v0.2.0 で旧 Pygame 版を破棄し、描画から分離した**物理コア**�
 - 確率的な要素は行動層（吸い込みの時刻・保持時間・ハリのロール角など）に限り、乱数はシードから生成。
 
 設計資料: 数理モデル文書 `hooking_model.md` v0.1（プロジェクト共有フォルダ `model/`）、
-そのパラメータ `params/hooking_params_v0.1.json`。旧版資料は `docs/legacy/`（GDD・アタリ分類など）。
+そのパラメータ `params/hooking_params_v0.1.json`。旧版資料は `docs/legacy/`（GDD・アタリ分類など）。採餌行動の調査と出典は `docs/research/hera_feeding.md`。
 
 ## ビルド・実行
 
@@ -34,6 +34,9 @@ theawase-sim --seconds 30   # ヘッドレス実行
 
 - `world.World` が全要素を保持し、`step()` で 1 刻み（既定 1 ms）進める。全要素の力を先に計算し、
   半陰的オイラー法で同時に積分する。最も硬い糸の ω·dt が閾値を超えると自動でサブステップ分割。
+- 道糸（竿先〜ウキ足）は `mainline.SinkingLine`: 沈む多リンク（見かけ重量・付加質量・Re 依存の Morison 抗力）を後退オイラーで積分。
+  既定の構えは穂先を水深約 10 cm に入れる。`line.main_line_model: straight` で従来の一直線の片側ばねに戻せる。
+- バラケ（上バリ）の粒子は `groundbait.Groundbait`: 沈降（Ferguson & Church 2004）＋魚の流れ＋乱れで動き、匂いの湧き出しになる。サワリは実在する粒子を吸う（`groundbait.enabled: false` で従来の仮定）。
 - 口内のハリと組織の接触は `hooking.GeometricPunctureMouth` が `dt_strike`（0.1 ms）で解く。
 - `simulator.Simulator` は描画フレームと物理刻みを分離し、手元入力をフレーム間で線形補間する。
 - 差し替え点: 行動層（`World(brain_factory=...)`）、口内・フッキング（`mouth_factory=...`）、吸い込み（`Fish(suction=...)`）。
@@ -41,9 +44,10 @@ theawase-sim --seconds 30   # ヘッドレス実行
 
 ## コーディング規約
 
+- **操作の設定**: マウス感度・アワセ検出・活性バーの初期値など物理でない値は `params/game.yaml`（`game/config.py`）。テストがコードの既定値との一致を検査する。
 - **パラメータの集中管理**: 物理定数はすべて `core/params.py` の dataclass に置き、`params/default.yaml` を再生成して同期する
   （`save_params(CoreParams(), "params/default.yaml", header=...)`）。テスト `test_default_yaml_matches_code_defaults` が不一致を検出する。
-- 新しいパラメータには単位と区分（lit / derived / placeholder / standard / inherited / ext）を `P(...)` で付ける。
+- 新しいパラメータには単位と区分（lit / derived / empirical / placeholder / standard / inherited / ext）を `P(...)` で付ける。
 - **座標系**: x 水平（釣り人から沖へ正）、y 鉛直上向き正、y=0 が水面。2D 鉛直面。
 - **単位系**: SI（m, kg, s, N, Pa）、角度は rad。
 - **安全ガード**: 加速度・角加速度の上限で発散を防ぎ、上限に当たった回数を `World.guard_trips` に記録する（0 が正常）。

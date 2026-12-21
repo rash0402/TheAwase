@@ -70,3 +70,52 @@ def test_rod_tip_lags_hand():
     for _ in range(int(10.0 / dt)):
         rod.integrate(rod.angular_acceleration(np.zeros(2)), dt)
     assert rod.beta == pytest.approx(a1, abs=1e-3)
+
+
+def test_rod_tip_water_drag_opposes_motion():
+    """穂先の水中部分の抵抗: 動きに逆らうトルクで、穂先が水上なら 0、竿径 0 なら無効。"""
+    import dataclasses
+
+    from theawase.core import World
+    from theawase.core.params import CoreParams
+
+    w = World(CoreParams())
+    rod = w.rod
+    assert rod.tip()[1] < 0.0  # 既定の構えで穂先は水中
+    rod.beta_dot = 0.5
+    up = rod.water_torque()
+    rod.beta_dot = -0.5
+    down = rod.water_torque()
+    assert up < 0.0 < down and abs(up + down) < 1e-9
+    rod.beta = 0.3  # 穂先を水上へ
+    rod.beta_dot = 0.5
+    assert rod.water_torque() == 0.0
+    rod.p = dataclasses.replace(rod.p, tip_diameter=0.0)
+    rod.beta = rod.hand_angle
+    assert rod.water_torque() == 0.0
+
+
+def _sink_speed(cd_of_re, d, rho_line, rho_w=1000.0, nu=1.0e-6, g=9.81):
+    """水平に置いた糸の終端沈降速度（見かけ重量 = 法線抗力 を不動点反復で解く）。"""
+    w = (rho_line - rho_w) * g * math.pi * d * d / 4.0
+    v = 0.005
+    for _ in range(200):
+        v = math.sqrt(w / (0.5 * rho_w * float(cd_of_re(v * d / nu)) * d))
+    return v
+
+
+def test_line_cd_low_re_matches_cylinder_theory():
+    """沈む道糸の C_D: 低 Re では円柱の理論・実測（Lamb / Tritton 1959）に合い、アワセの速さでは山邉らの式。"""
+    p = CoreParams().line
+    a, b = p.main_cd_coeff, p.main_cd_exponent
+    # アワセの速さ（Re ≳ 30）では山邉らの式そのもの
+    assert fluid.line_cd(100.0, a, b) == pytest.approx(a * 100.0**b)
+    # 沈降の速さ: Lamb の低 Re 理論 C_D = 8π / (Re (1/2 − γ − ln(Re/8)))
+    lamb = lambda re: 8 * math.pi / (re * (0.5 - 0.5772 - math.log(re / 8.0)))
+    d = p.main_diameter
+    v_model = _sink_speed(lambda re: fluid.line_cd(re, a, b), d, p.main_density)
+    v_lamb = _sink_speed(lamb, d, p.main_density)
+    assert v_model == pytest.approx(v_lamb, rel=0.15)  # 約 5 mm/s
+    # 下限なし（山邉らの式の外挿）だと約 1.8 倍速く沈んでしまう
+    v_old = _sink_speed(lambda re: fluid.line_cd(max(re, 1.0), a, b, white_floor=False), d, p.main_density)
+    assert v_old > 1.5 * v_lamb

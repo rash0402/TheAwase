@@ -1,6 +1,6 @@
 # TheAwase 物理コアの既定パラメータ（SI 単位: m, kg, s, N, Pa、角度は rad）
 # グループとキーは数理モデル文書 hooking_model.md §10 / hooking_params.json と対応。
-# status: lit=文献値, derived=文献から導出, placeholder=仮置き（要同定）, standard=標準値, inherited=旧版継承, ext=本実装の拡張項目
+# status: lit=文献値, derived=文献から導出, empirical=釣り人の経験則, placeholder=仮置き（要同定）, standard=標準値, inherited=旧版継承, ext=本実装の拡張項目
 # 値だけを書いてもよい（例: U_max: 1.2）。unit を書いた場合は読み込み時に単位を検査する。
 # 一部だけを書いたファイルを load_params("params/default.yaml", "my.yaml") のように重ねられる。
 
@@ -9,6 +9,7 @@ env:
   nu_w: {value: 1.0e-06, unit: m^2/s, status: standard}
   g: {value: 9.81, unit: m/s^2, status: standard}
   surface_tension: {value: 0.072, unit: N/m, status: standard}
+  water_temp: {value: 18.0, unit: degC, status: ext}
 
 fish:
   length: {value: 0.35, unit: m, status: placeholder}
@@ -64,7 +65,7 @@ expel:
 
 bait:
   diameter: {value: 0.008, unit: m, status: placeholder}
-  density: {value: 1070.0, unit: kg/m^3, status: placeholder}
+  density: {value: 1020.0, unit: kg/m^3, status: placeholder}
   drag_coeff: {value: 0.47, unit: '-', status: standard}
   added_mass_coeff: {value: 0.5, unit: '-', status: lit}
   dissolve_rate: {value: 0.01, unit: 1/s, status: placeholder}
@@ -111,9 +112,21 @@ line:
   sinker_mass: {value: null, unit: kg, status: placeholder}
   tippet_upper_length: {value: 0.35, unit: m, status: ext}
   main_break: {value: 19.6, unit: N, status: placeholder}
-  air_length: {value: 3.3, unit: m, status: ext}
+  air_length: {value: 2.6, unit: m, status: ext}
   float_to_sinker: {value: 0.8, unit: m, status: ext}
   initial_slack_ratio: {value: 0.97, unit: '-', status: ext}
+  main_line_model: {value: sinking, unit: '-', status: ext}
+  main_density: {value: 1140.0, unit: kg/m^3, status: standard}
+  main_links: {value: 16, unit: '-', status: ext}
+  main_tangent_drag_coeff: {value: 0.02, unit: '-', status: placeholder}
+  main_cd_coeff: {value: 4.4123, unit: '-', status: lit}
+  main_cd_exponent: {value: -0.2027, unit: '-', status: lit}
+  main_cd_white_floor: {value: true, unit: '-', status: lit}
+  tether_cd_re: {value: true, unit: '-', status: lit}
+  main_added_mass_coeff: {value: 1.0, unit: '-', status: standard}
+  main_sink_depth: {value: 0.2, unit: m, status: placeholder}
+  main_sink_span: {value: 0.5, unit: '-', status: placeholder}
+  main_entry_span: {value: 0.15, unit: '-', status: placeholder}
   sinker_density: {value: 11340.0, unit: kg/m^3, status: standard}
   sinker_drag_shape_factor: {value: 1.5, unit: '-', status: placeholder}
   sinker_added_mass_coeff: {value: 0.5, unit: '-', status: standard}
@@ -124,8 +137,10 @@ rod:
   f1: {value: 3.0, unit: Hz, status: placeholder}
   zeta: {value: 0.05, unit: '-', status: placeholder}
   prbm_gamma: {value: 0.85, unit: '-', status: lit}
-  pivot: {value: [0.0, 1.0], unit: m, status: ext}
-  angle: {value: 0.1745, unit: rad, status: ext}
+  pivot: {value: [0.0, 0.5], unit: m, status: ext}
+  angle: {value: -0.167, unit: rad, status: empirical}
+  tip_diameter: {value: 0.001, unit: m, status: placeholder}
+  water_drag_points: {value: 8, unit: '-', status: ext}
 
 float:
   segments:
@@ -156,7 +171,12 @@ behavior:
   inspect_sway_period: {value: 1.6, unit: s, status: placeholder}
   strike_distance: {value: 0.008, unit: m, status: placeholder}
   strike_speed: {value: 0.05, unit: m/s, status: placeholder}
-  hold_style_weights: {value: [0.6, 0.2, 0.2], unit: '-', status: placeholder}
+  hold_motion_prior: {value: [0.55, 0.2, 0.15, 0.1], unit: '-', status: placeholder}
+  motion_k_activity: {value: 2.0, unit: '-', status: placeholder}
+  motion_k_bottom: {value: 1.0, unit: '-', status: placeholder}
+  activity_mean: {value: 0.5, unit: '-', status: placeholder}
+  bottom_fishing: {value: false, unit: '-', status: ext}
+  hold_back_speed: {value: 0.03, unit: m/s, status: placeholder}
   hold_down_speed: {value: 0.03, unit: m/s, status: placeholder}
   hold_up_speed: {value: 0.04, unit: m/s, status: placeholder}
   hold_dive_speed: {value: 0.15, unit: m/s, status: placeholder}
@@ -169,10 +189,58 @@ behavior:
   kuiage_rise_time: {value: 0.35, unit: s, status: placeholder}
   p_rise_then_dive: {value: 0.5, unit: '-', status: placeholder}
   spit_timeout: {value: 0.5, unit: s, status: placeholder}
+  activity_q10: {value: 2.0, unit: '-', status: placeholder}
+  activity_temp_ref: {value: 20.0, unit: degC, status: placeholder}
+  feeding_temp_min: {value: 4.0, unit: degC, status: empirical}
+  nibble_rate: {value: 1.2, unit: 1/s, status: placeholder}
+  nibble_intensity: {value: 0.5, unit: '-', status: placeholder}
+  nibble_reach: {value: 0.01, unit: m, status: placeholder}
+  swallow_rate: {value: 0.4, unit: 1/s, status: placeholder}
+  regrasp_prob: {value: 0.6, unit: '-', status: placeholder}
+  miss_caution_gain: {value: 0.15, unit: '-', status: placeholder}
+  miss_rise: {value: 0.05, unit: m, status: placeholder}
+  spook_speed: {value: 0.3, unit: m/s, status: placeholder}
+  spook_radius: {value: 0.15, unit: m, status: placeholder}
+  mood_recovery: {value: 0.3, unit: '-', status: placeholder}
+  max_turn_rate: {value: 1.0, unit: rad/s, status: placeholder}
+  lure_speed_min: {value: 0.01, unit: m/s, status: placeholder}
+  lure_response: {value: 0.7, unit: '-', status: placeholder}
+  lure_delay: {value: 0.4, unit: s, status: empirical}
+  muzu_prob: {value: 1.0, unit: '-', status: placeholder}
+  muzu_scale: {value: 0.65, unit: '-', status: placeholder}
+  kizami_prob: {value: 0.4, unit: '-', status: placeholder}
+  kizami_rate: {value: 1.7, unit: 1/s, status: derived}
+  kizami_duty: {value: 0.4, unit: '-', status: placeholder}
+  kizami_speed: {value: 0.05, unit: m/s, status: placeholder}
+  kizami_hold_factor: {value: 3.0, unit: '-', status: placeholder}
 
 scent:
   diffusivity: {value: 0.0002, unit: m^2/s, status: placeholder}
   decay_length: {value: 0.6, unit: m, status: placeholder}
+
+groundbait:
+  enabled: {value: true, unit: '-', status: ext}
+  on_upper: {value: true, unit: '-', status: ext}
+  upper_dissolve_factor: {value: 5.0, unit: '-', status: placeholder}
+  lower_dissolve_factor: {value: 0.2, unit: '-', status: placeholder}
+  release_fraction: {value: 0.9, unit: '-', status: placeholder}
+  parcel_volume: {value: 1.5e-09, unit: m^3, status: ext}
+  max_parcels: {value: 400, unit: '-', status: ext}
+  density: {value: 1100.0, unit: kg/m^3, status: placeholder}
+  diameter_median: {value: 0.0004, unit: m, status: placeholder}
+  diameter_log_sigma: {value: 0.6, unit: '-', status: placeholder}
+  diameter_min: {value: 0.0001, unit: m, status: placeholder}
+  diameter_max: {value: 0.002, unit: m, status: placeholder}
+  fc_c1: {value: 18.0, unit: '-', status: lit}
+  fc_c2: {value: 1.0, unit: '-', status: lit}
+  eddy_diffusivity: {value: 1.0e-05, unit: m^2/s, status: placeholder}
+  dissolve_rate: {value: 0.05, unit: 1/s, status: placeholder}
+  soluble_fraction: {value: 0.7, unit: '-', status: placeholder}
+  remaining_min: {value: 0.05, unit: '-', status: ext}
+  max_fall: {value: 1.0, unit: m, status: ext}
+  update_interval: {value: 0.005, unit: s, status: ext}
+  flow_radius: {value: 0.15, unit: m, status: ext}
+  nibble_search: {value: 0.03, unit: m, status: placeholder}
 
 sim:
   dt_phys: {value: 0.001, unit: s, status: placeholder}

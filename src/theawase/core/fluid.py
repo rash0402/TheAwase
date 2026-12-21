@@ -29,6 +29,19 @@ def cylinder_cd(re):
     return 1.0 + 10.0 * re ** (-2.0 / 3.0)
 
 
+def line_cd(re, a: float, b: float, white_floor: bool = True):
+    """糸・細い円柱の法線抗力係数 C_D = a·Re^b（山邉ら 2005 の同定式）。
+
+    white_floor なら低 Re で White の円柱近似を下限にする（max）。両者は Re ≈ 20 で交わる。
+    山邉らの式は Re ≈ 20 以上で同定され、沈降する糸の Re ≈ 1 では C_D を約 1/3 に見積もる
+    （Tritton 1959, J. Fluid Mech. 6:547 の実測、Lamb の低 Re 理論はいずれも C_D ≈ 11〜14）。
+    """
+    cd = a * np.asarray(re, float) ** b
+    if white_floor:
+        cd = np.maximum(cd, cylinder_cd(re))
+    return cd
+
+
 def flat_plate_cf(re_l):
     """層流平板の平均摩擦係数（Blasius）。numpy 配列可。"""
     re_l = np.maximum(re_l, 1.0)

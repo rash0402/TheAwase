@@ -121,6 +121,14 @@ def main_line_points(rod_tip, attach, rest_length: float, n: int = 48) -> list[t
     return out
 
 
+def line_points_of(snap, rest_length: float, n: int = 48) -> list[tuple[float, float]]:
+    """道糸の描画点。物理の質点列があればそれを、なければ見た目の形（main_line_points）を使う。"""
+    pts = getattr(snap, "main_line_points", ())
+    if pts:
+        return [tuple(p) for p in pts]
+    return main_line_points(snap.rod_tip, snap.float_line_point, rest_length, n=n)
+
+
 class FloatProfile:
     """ウキの形状（下端からの距離 s に対する半径と色）。"""
 
@@ -341,7 +349,7 @@ class FloatView:
         surf.blit(layer, self.rect)
         if line_len is not None:
             # 道糸: 足のウキゴムから水中を通って竿先へ。見えるのは水面より上の部分だけ
-            pts = main_line_points(snap.rod_tip, snap.float_line_point, line_len, n=120)
+            pts = line_points_of(snap, line_len, n=120)
             seg = []
             for p in pts:
                 if p[1] > 0.0:
@@ -391,7 +399,7 @@ class OverviewView:
         pygame.draw.line(surf, (210, 180, 120), hin, tip, 2)
         pygame.draw.circle(surf, (230, 200, 150), (int(piv[0]), int(piv[1])), 4)
         # 道糸
-        pts = main_line_points(snap.rod_tip, snap.float_line_point, world.main_line.rest_length)
+        pts = line_points_of(snap, world.main_line.rest_length)
         pygame.draw.lines(surf, LINE_COLOR, False, [cam.w2s(*p) for p in pts], 1)
         pygame.draw.line(surf, LINE_COLOR, cam.w2s(*snap.float_bottom), cam.w2s(*snap.sinker), 1)
         # ウキ
@@ -404,6 +412,8 @@ class OverviewView:
             pygame.draw.line(surf, TIPPET_COLOR, sk, cam.w2s(*b.pos), 1)
             pygame.draw.circle(surf, (230, 200, 120), [int(v) for v in cam.w2s(*b.pos)], 3 if b.bait_diameter > 0 else 1)
         pygame.draw.circle(surf, (120, 120, 130), (int(sk[0]), int(sk[1])), 3)
+        for x, y in snap.particles:  # バラケ粒子
+            surf.set_at([int(v) for v in cam.w2s(x, y)], (200, 180, 120))
         for f in (snap.fish if show_fish else []):
             fx, fy = cam.w2s(*f.pos)
             e = np.array([math.cos(f.psi), math.sin(f.psi)])
@@ -422,7 +432,9 @@ STATE_COLOR = {
     "保持": (250, 90, 60), "吐き出し": (180, 120, 200), "離脱": (140, 150, 170), "逃走": (120, 130, 200),
 }
 
-PHASE_TEXT = {"inserted": "口内", "contact": "接触", "cutting": "刺入中", "embedded": "貫通"}
+# 口内のハリの段階（core.hooking.HookPhase の値）。embedded は「ハリがエサの中にあり、エサごと口内」の意味
+PHASE_TEXT = {"embedded": "エサごと口内", "sliding": "ハリが移動中", "deform": "ハリ先が接触",
+              "cutting": "刺入中", "seated": "刺さった"}
 
 
 def _fish_outline(length: float, depth: float) -> list[tuple[float, float]]:
@@ -518,12 +530,27 @@ class UnderwaterView:
         if f.flow_speed > 0.01:
             pygame.draw.line(surf, (140, 220, 255), cam.w2s(*(m + e * 0.03)), cam.w2s(*m), 1)
 
+    def _draw_particles(self, surf, cam: Camera, snap: Snapshot, size: int) -> None:
+        """バラケ粒子（代表粒子）。溶けて可溶分が減るほど薄くする。"""
+        if not snap.particles:
+            return
+        for (x, y), c in zip(snap.particles, snap.particle_soluble):
+            sx, sy = cam.w2s(x, y)
+            if not self.rect.collidepoint(sx, sy) and not self.inset.collidepoint(sx, sy):
+                continue
+            k = 0.35 + 0.65 * float(c)
+            col = (int(120 + 110 * k), int(110 + 90 * k), int(70 + 50 * k))
+            if size <= 1:
+                surf.set_at((int(sx), int(sy)), col)
+            else:
+                pygame.draw.circle(surf, col, (int(sx), int(sy)), size)
+
     def _draw_tackle(self, surf, cam: Camera, snap: Snapshot, world, bait_scale: float):
         sk = np.array(snap.sinker)
         fb = np.array(snap.float_bottom)
         pygame.draw.line(surf, LINE_COLOR, cam.w2s(*fb), cam.w2s(*sk), 1)
         # 道糸（竿側）は上側のウキゴムから
-        pts = main_line_points(snap.rod_tip, snap.float_line_point, world.main_line.rest_length, n=80)
+        pts = line_points_of(snap, world.main_line.rest_length, n=80)
         pygame.draw.lines(surf, LINE_COLOR, False, [cam.w2s(*p) for p in pts], 1)
         pygame.draw.line(surf, (240, 90, 60), cam.w2s(*fb), cam.w2s(*snap.float_top), 2)
         for b in snap.baits:
@@ -564,6 +591,7 @@ class UnderwaterView:
             bp = cam.w2s(*lower.pos)
             for r, sf in self._scent:
                 surf.blit(sf, (bp[0] - r, bp[1] - r))
+        self._draw_particles(surf, cam, snap, 1)
         self._draw_tackle(surf, cam, snap, world, 3.0)
         for f in snap.fish:
             prev = self._last.get(f.name)
@@ -589,6 +617,7 @@ class UnderwaterView:
         icam = Camera(self.inset, tuple(target), isc)
         surf.set_clip(self.inset)
         surf.fill((20, 44, 50), self.inset)
+        self._draw_particles(surf, icam, snap, 2)
         self._draw_tackle(surf, icam, snap, world, 1.0)
         for f in snap.fish:
             self._draw_fish(surf, icam, f)
@@ -608,6 +637,8 @@ class UnderwaterView:
             ph = f" {PHASE_TEXT.get(b.hook_phase, b.hook_phase)}" if b.hook_phase else ""
             esa = f"エサ {b.bait_diameter * 1000:.1f} mm" if b.bait_diameter > 0 else "エサなし"
             lines.append(f"{label}: {esa}  ハリス {b.tension:.3f} N  {st}{ph}")
+        if snap.particles:
+            lines.append(f"バラケ粒子 {len(snap.particles)} 個")
         for f in snap.fish:
             lines.append(f"魚: {f.state}  口 {f.gape * 1000:.1f} mm  吸込流 {f.flow_speed:+.2f} m/s")
         for ln in lines:

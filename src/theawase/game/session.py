@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from theawase.core.hooking import classify_awase
 from theawase.core.params import CoreParams
 from theawase.core.simulator import HandInput, Simulator
-from theawase.core.world import Snapshot, World
+from theawase.core.world import FishMood, Snapshot, World
 
 
 @dataclass
@@ -28,6 +28,8 @@ class SessionConfig:
     reset_tolerance: float = 0.06  # 打ち返し後、竿がこの角度差 [rad] 以内に戻るまで入力を待つ
     angle_min_offset: float = -0.15  # 竿角の下限（既定角からの差）[rad]
     angle_max_offset: float = 1.0  # 竿角の上限（既定角からの差）[rad]
+    activity: float = 0.5  # 魚の活性 a ∈ [0, 1] の初期値（ゲーム画面の活性バーで変えられる）
+    activity_step: float = 0.1  # 活性バーの 1 回の操作での変化量
 
 
 class Phase(enum.Enum):
@@ -97,12 +99,15 @@ class GameSession:
         self.score: collections.Counter[str] = collections.Counter()
         self.history: list[RoundResult] = []
         self.detector = AwaseDetector(self.cfg)
+        self.mood = FishMood()  # 投をまたぐ魚の警戒・泳層の浮き（ウワズリ）
+        self.activity = min(max(self.cfg.activity, 0.0), 1.0)  # 魚の活性（投をまたいで持ち越す）
         self._new_round()
 
     # ------------------------------------------------------------------
     def _new_round(self) -> None:
         p = self.base_params.override({"sim": {"seed": self.seed + self.round_no}})
-        self.world = World(p)
+        self.world = World(p, mood=self.mood)
+        self.world.set_activity(self.activity)
         self.sim = Simulator(self.world)
         self.rest_angle = self.world.rod.hand_angle
         self.pivot = tuple(self.world.rod.pivot)
@@ -114,8 +119,16 @@ class GameSession:
         self._state_log: collections.deque[tuple[float, str]] = collections.deque(maxlen=600)
         self.snapshot: Snapshot = self.world.snapshot()
 
+    def set_activity(self, activity: float) -> float:
+        """魚の活性を変える。今の投の魚にもすぐ効く（寄り・品定めの長さ・アタリの型の出方が変わる）。"""
+        self.activity = round(min(max(activity, 0.0), 1.0), 3)
+        self.world.set_activity(self.activity)
+        return self.activity
+
     def recast(self) -> None:
         """回収して打ち返す（毎回新しいエサを付けて新しい 1 投）。"""
+        # 空振り等で驚いた魚は次の投も警戒し、泳層が浮いたまま（ウワズリ）。投ごとに少しずつ戻る
+        self.mood = self.world.mood_out().recovered(self.base_params.behavior.mood_recovery)
         self.round_no += 1
         self._new_round()
 
@@ -194,6 +207,8 @@ class GameSession:
         hit = next((e for e in ev if e.kind == kind and e.t >= t0), None)
         if hit is not None:
             d = hit.detail
+            if d.get("swallowed"):
+                details.append("エサを飲み込まれていた（深掛かり）")
             if d.get("contact") in CONTACT_TEXT:
                 details.append(f"掛かった位置: {CONTACT_TEXT[d['contact']]}")
             if "peak_tension" in d and d["peak_tension"] is not None:
