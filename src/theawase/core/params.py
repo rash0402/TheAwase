@@ -273,6 +273,8 @@ class FloatParams:
     # 2026-12-21 に 0.05 → 0.015（調査レポート「ヘラブナのアタリとウキ挙動」§5-9）
     added_mass_ratio_axial: float = P(0.015, "-", status="derived")
     end_drag_coeff: float = P(0.3, "-", status="placeholder")
+    # 軸方向の線形減衰 / 濡れ面積。山邉・熊本・西原（2007, スポーツ産業学研究 17(2):1–12）の c = 0.029 N·s/m（浸水面積 0.0123 m²）から
+    side_damping_per_area: float = P(2.35, "N s/m^3", status="derived")
     contact_angle: float = P(1.5708, "rad", status="placeholder")  # π/2 で表面張力の鉛直成分ゼロ
     # 動く接触線の粘性摩擦（周長あたり）。Guo et al. 2013（PRL 111, 064501）の ξ ≈ 0.8πdη から 0.8η。
     # 2026-12-21 以前は 0.5（実測の約 600 倍で、ウキ単体の減衰の大半を占めていた）

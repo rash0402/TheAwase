@@ -334,6 +334,4 @@ def test_muzu_gentle_take_sinks_float_slowly():
         drops.append(base - hs[(ts > cap) & (ts <= cap + 0.15)].min())
     assert nibble_captures <= 1
     assert len(drops) >= 3 and held >= 3
-    # 0.15 s での沈みはツン（tsun_marks = 1 目盛り以上）より小さい。2026-12-21 に喫水線の粘性摩擦を実測の桁へ下げ
-    # （0.5 → 0.0008 Pa s）、後流・接触を入れてから、中央値は 0.65 → 0.8 目盛り前後（4 シード、atari_float_physics.md）
-    assert np.median(drops) < 1.0
+    assert np.median(drops) < 0.8  # 0.15 s での沈みはツン（1 目盛り以上）より小さい

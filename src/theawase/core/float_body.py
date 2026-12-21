@@ -167,6 +167,9 @@ class FloatBody:
             cf = fluid.flat_plate_cf(np.abs(va) * l_sub / nu)
             fa = -0.5 * rho * cf * (2.0 * math.pi * self.r * self.ds * f) * np.abs(va) * va
             fa += -0.5 * rho * p.end_drag_coeff * self.end_area_low * (f > 0.5) * np.abs(va) * va
+            # 線形の側面減衰（濡れ面積あたり）。山邉ら（2007）がウキの応答から同定した c/A ≈ 2.35 N·s/m³。
+            # 低速では Blasius の摩擦（速度の 1.5 乗）より大きく、なじみ・戻りの揺れを減衰させる
+            fa += -p.side_damping_per_area * (2.0 * math.pi * self.r * self.ds * f) * va
             fvec = fn[:, None] * n_vec[None, :] + fa[:, None] * e[None, :]
             fvec = np.where(sub[:, None], fvec, 0.0)
             force += fvec.sum(axis=0)

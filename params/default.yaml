@@ -161,6 +161,7 @@ float:
   added_mass_coeff_normal: {value: 1.0, unit: '-', status: standard}
   added_mass_ratio_axial: {value: 0.015, unit: '-', status: derived}
   end_drag_coeff: {value: 0.3, unit: '-', status: placeholder}
+  side_damping_per_area: {value: 2.35, unit: N s/m^3, status: derived}
   contact_angle: {value: 1.5708, unit: rad, status: placeholder}
   contact_line_friction: {value: 0.0008, unit: Pa s, status: derived}
   meniscus_hysteresis: {value: 0.0, unit: '-', status: placeholder}
