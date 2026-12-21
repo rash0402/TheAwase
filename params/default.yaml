@@ -203,6 +203,8 @@ behavior:
   nibble_intensity: {value: 0.5, unit: '-', status: placeholder}
   nibble_reach: {value: 0.01, unit: m, status: placeholder}
   swallow_rate: {value: 0.4, unit: 1/s, status: placeholder}
+  dive_hold_factor: {value: 2.5, unit: '-', status: empirical}
+  dive_swallow_factor: {value: 4.0, unit: '-', status: empirical}
   regrasp_prob: {value: 0.6, unit: '-', status: placeholder}
   miss_caution_gain: {value: 0.15, unit: '-', status: placeholder}
   miss_rise: {value: 0.05, unit: m, status: placeholder}
@@ -271,6 +273,7 @@ contact:
   hull_scale: {value: 1.0, unit: '-', status: placeholder}
   zeta_point: {value: 0.35, unit: '-', status: placeholder}
   front_alarm_prob: {value: 0.5, unit: '-', status: placeholder}
+  release_grace: {value: 0.5, unit: s, status: ext}
 
 sim:
   dt_phys: {value: 0.001, unit: s, status: placeholder}

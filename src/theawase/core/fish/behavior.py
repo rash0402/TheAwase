@@ -213,6 +213,8 @@ class HeraBrain:
         self.kizami = self.style is HoldStyle.TSUN and bool(self.rng.random() < p.kizami_prob)
         if self.kizami:
             self.duration *= p.kizami_hold_factor
+        if self.style is HoldStyle.KESHIKOMI:
+            self.duration *= p.dive_hold_factor  # 潜行は深く食い込んだ魚（保持が長い）
         self.rise_time = float(self.rng.exponential(p.kuiage_rise_time))
         self.spit_decided_at = None
         self.nibble_target = None
@@ -390,6 +392,7 @@ class HeraBrain:
                 # 上昇の後、確率 p_rd で反転して頭を下げて引き込む（食い上げ → 引き込み）。そうでなければその場で保持
                 if self.rng.random() < p.p_rise_then_dive:
                     self.style = HoldStyle.KESHIKOMI
+                    self.duration *= p.dive_hold_factor
                 else:
                     self.style = HoldStyle.TSUN
                 v = np.zeros(2)
@@ -399,8 +402,9 @@ class HeraBrain:
                 v = np.array([math.cos(psi), 0.0]) * 0.3 * vd + np.array([0.0, -vd])
                 psi_des = math.atan2(math.sin(-p.max_pitch_feed), facing * math.cos(p.max_pitch_feed))  # 頭を下げて潜る
             h = self.hold
-            swallow = (not self.swallowed and p.swallow_rate > 0.0
-                       and self.rng.random() < 1.0 - math.exp(-p.swallow_rate * self.activity * dt))
+            sw_rate = p.swallow_rate * (p.dive_swallow_factor if self.style is HoldStyle.KESHIKOMI else 1.0)
+            swallow = (not self.swallowed and sw_rate > 0.0
+                       and self.rng.random() < 1.0 - math.exp(-sw_rate * self.activity * dt))
             if swallow:
                 self.swallowed = True
             if self.spit_decided_at is None:

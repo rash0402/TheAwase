@@ -339,6 +339,11 @@ class BehaviorParams:
     nibble_reach: float = P(0.010, "m", status="placeholder")  # 小吸引で狙う粒子の、エサ中心からの距離
     # 飲み込み: 保持中にハザード λ_sw·a で起き、エサとハリを口腔の奥へ運ぶ（文書 v0.2 §4.4）
     swallow_rate: float = P(0.4, "1/s", status="placeholder")
+    # 潜行（消し込み）を選んだ魚は深く食い込んでいる: 保持時間の上限を dive_hold_factor 倍にし、飲み込みのハザードを
+    # dive_swallow_factor 倍にする。釣り人の「消し込みは即アワセ（ハリを飲まれる前に）」に合わせた遷移で、
+    # 掛かり率は書き込まない（ユーザー判断 2026-12-21、調査メモ §7.20）。学術的な裏づけはない。1.0 で従来どおり
+    dive_hold_factor: float = P(2.5, "-", status="empirical")
+    dive_swallow_factor: float = P(4.0, "-", status="empirical")
     # 吐き出しの後の再吸い込み: 同じエサを繰り返し咥えては吐く（味の評価の繰り返し）。確率に活性 a を掛ける
     regrasp_prob: float = P(0.6, "-", status="placeholder")
     # ウワズリ: 空振り・すっぽ抜け・エサが目の前で跳ねたときに警戒し、泳層が浮く（文書 v0.2 §4.3 の Δc_miss, Δy_uw）
@@ -456,6 +461,8 @@ class ContactParams:
     zeta_point: float = P(0.35, "-", status="placeholder")
     # 前で触れたとき驚いて離れる確率（後ろで触れたときは反応しない）
     front_alarm_prob: float = P(0.5, "-", status="placeholder")
+    # 吐いた・抜けた直後のその魚とそのハリスは接触にしない（ハリスは口から出ていく途中で、体の脇を回る経路ではない）
+    release_grace: float = P(0.5, "s", status="ext")
 
 
 @dataclass(frozen=True)

@@ -236,6 +236,7 @@ class World:
         self._spook_until: dict[str, float] = {}
         self._yaw_rng = np.random.default_rng([p.sim.seed, 0x7A77])
         self._contact_rng = np.random.default_rng([p.sim.seed, 0xC0A7])  # 接触への反応（既存の乱数列を変えない）
+        self._released_at: dict[tuple[str, str], float] = {}  # (エサ, 魚) → 口から離した時刻
         self._touching: dict[tuple[str, str], tuple[float, float]] = {}  # (糸, 魚) → (触れ始めた時刻, 押しのけ量の最大)
         if with_fish:
             lower = self.baits[1]
@@ -362,6 +363,7 @@ class World:
         b = f.held
         if b is None:
             return
+        self._released_at[(b.name, f.name)] = self.t  # 吐いた直後のハリスは口から出ていく途中（接触にしない）
         b.pos = np.array(pos, float)
         b.vel = np.array(vel, float)
         b._u_prev = None
@@ -482,7 +484,7 @@ class World:
 
         return drag(va, ua), drag(vb, ub)
 
-    def _contact_detour(self, pa: np.ndarray, pb: np.ndarray):
+    def _contact_detour(self, pa: np.ndarray, pb: np.ndarray, key: str | None = None):
         """糸の区間 pa→pb（竿の面）が魚体の楕円体を通るとき、糸が体の脇を回る点を返す（2.5D の接触）。
 
         魚体は自分の面の中の楕円体（半軸 = 体長/2・体高/2・体幅/2 × hull_scale、plane.py で 3D に置く）。
@@ -503,7 +505,10 @@ class World:
         semi = cp.hull_scale * np.array([0.5 * fp.length, 0.5 * fp.body_depth, 0.5 * fp.body_width])
         n2 = np.array([-d2[1], d2[0]]) / seg
         best = None
+        grace = self.params.contact.release_grace
         for f in self.fish:
+            if key is not None and self.t - self._released_at.get((key, f.name), -1e9) < grace:
+                continue
             b, pl = f.body, f.plane
             c3 = pl.point(b.pos)
             e1, e2 = pl.vec(b.axis()), pl.vec(b.normal())
@@ -536,7 +541,7 @@ class World:
     def _tether_force(self, tether: Tether, key: str, pa, va, pb, vb, fish_ext) -> tuple[np.ndarray, np.ndarray]:
         """糸の両端に働く力 (端 a, 端 b)。魚体に触れていれば体の脇を回る経路の長さで張力を求め、反力を魚に渡す。"""
         self._contact_used.add(key)
-        hit = self._contact_detour(pa, pb) if not tether.broken else None
+        hit = self._contact_detour(pa, pb, key) if not tether.broken else None
         if hit is None:
             for k in [k for k in self._touching if k[0] == key]:
                 t0, lam_max = self._touching.pop(k)
