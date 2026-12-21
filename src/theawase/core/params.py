@@ -69,7 +69,10 @@ class FishParams:
     velocity_gain: float = P(8.0, "1/s", status="ext")  # 目標速度への追従ゲイン（行動層→推力）
     heading_kp: float = P(60.0, "1/s^2", status="ext")
     heading_kd: float = P(14.0, "1/s", status="ext")
-    count: int = P(1, "-", status="ext")  # 魚の数
+    # 魚の数 = 寄りの密度の軸（活性とは別。釣り人は密度が上がるとツンが小さくなり、体が糸に触れるアタリが増えると言う。
+    # 調査レポート「ヘラブナのアタリとウキ挙動」§3）
+    count: int = P(1, "-", status="ext")
+    home_spread: float = P(0.15, "m", status="placeholder")  # 2 尾目からの待機位置を散らす半径
     home_offset: tuple[float, float] = P((0.5, -0.15), "m", status="ext")  # 下バリのエサから見た待機位置
     # 魚の面の水平角 χ（竿の鉛直面からのずれ）の分布の半幅: χ ~ U[−yaw_spread, yaw_spread]（投ごとに 1 回）。
     # π/2 で、左右どちら向きかと合わせて全方位から寄る（寄る方位に偏りがないという仮定）。0 で従来の 2D と同じ
@@ -266,10 +269,19 @@ class FloatParams:
     slice_length: float = P(0.004, "m", status="ext")
     exposure_marks_unbaited: float = P(13.0, "-", status="ext")  # エサ無しのトップ露出 → オモリ自動計算
     added_mass_coeff_normal: float = P(1.0, "-", status="standard")  # 円柱
-    added_mass_ratio_axial: float = P(0.05, "-", status="placeholder")
+    # 軸方向の付加質量 / 排水質量。細長比約 15 の回転楕円体で 0.01〜0.02（Lamb の表、要原典確認）。
+    # 2026-12-21 に 0.05 → 0.015（調査レポート「ヘラブナのアタリとウキ挙動」§5-9）
+    added_mass_ratio_axial: float = P(0.015, "-", status="derived")
     end_drag_coeff: float = P(0.3, "-", status="placeholder")
     contact_angle: float = P(1.5708, "rad", status="placeholder")  # π/2 で表面張力の鉛直成分ゼロ
-    contact_line_friction: float = P(0.5, "Pa s", status="placeholder")
+    # 動く接触線の粘性摩擦（周長あたり）。Guo et al. 2013（PRL 111, 064501）の ξ ≈ 0.8πdη から 0.8η。
+    # 2026-12-21 以前は 0.5（実測の約 600 倍で、ウキ単体の減衰の大半を占めていた）
+    contact_line_friction: float = P(0.0008, "Pa s", status="derived")
+    # 接触角ヒステリシス Δcosθ = cosθ_r − cosθ_a。喫水線の静止摩擦 F_h = γ·πd·Δcosθ（メニスカスの不感帯）。
+    # 塗装したトップで 0.05〜0.2 の幅を想定（実測なし）。0 で無効。
+    # 0.05 でも不感帯は約 0.2 目盛りで、魚の流れによる 0.4 mm 前後の揺れがすべて隠れる。実物の自由減衰試験で
+    # 確かめるまで既定は 0（調査レポート §5-8 の注意）
+    meniscus_hysteresis: float = P(0.0, "-", status="placeholder")
     # 道糸の竿側がウキに掛かる位置（下端からの弧長）。へらウキは足をウキゴムで道糸に留めるので、
     # 竿からの張力は上側のウキゴム（足の上端付近）に掛かり、オモリ側は下端に掛かる
     main_line_attach: float = P(0.055, "m", status="ext")
@@ -406,6 +418,45 @@ class SimParams:
 
 
 @dataclass(frozen=True)
+class WakeParams:
+    """魚の後流（渦輪）と呼吸の流れ（core/wake.py）。調査レポート「ヘラブナのアタリとウキ挙動」§2.3, §2.5。"""
+
+    enabled: bool = P(True, "-", status="ext")  # False で渦輪も呼吸の流れも出さない
+    # 尾の振動数 f = St·U/(tail_amplitude_ratio·L)。St 0.2〜0.4（Taylor et al. 2003, Nature 425:707）、
+    # 尾の振幅は体長の約 0.2（Bainbridge 1958, J. Exp. Biol. 35:109）
+    strouhal: float = P(0.3, "-", status="lit")
+    tail_amplitude_ratio: float = P(0.2, "-", status="lit")
+    min_beat_frequency: float = P(0.5, "Hz", status="placeholder")  # 止まっていても胸びれで姿勢を保つ
+    max_beat_frequency: float = P(4.0, "Hz", status="placeholder")
+    ring_radius_ratio: float = P(0.3, "-", status="placeholder")  # 渦輪の半径 / 体高
+    core_ratio: float = P(0.2, "-", status="placeholder")  # 渦核の半径 / 渦輪の半径（Kelvin の公式の a/R）
+    # インパルスの減衰の時定数。キンギョの後流は 30 s 以上構造を保つ（Hanke et al. 2000）が、流速の減り方の実測はない
+    decay_time: float = P(5.0, "s", status="placeholder")
+    drop_fraction: float = P(0.02, "-", status="ext")  # |I| が放出時のこの割合を下回った渦輪は捨てる
+    min_impulse: float = P(1.0e-6, "N s", status="ext")  # これより小さい運動量は渦輪にしない
+    max_rings: int = P(60, "-", status="ext")
+    # 呼吸: 1 回換気量（コイ 200〜300 g で約 2.25 ml, Kłyszejko et al. 2003。体重 0.8 kg に比例で拡大）と換気頻度
+    # （19 ℃で 21.8 回/分, Moffitt & Crawshaw 1983）
+    vent_volume: float = P(6.0e-6, "m^3", status="derived")
+    vent_frequency: float = P(0.363, "Hz", status="lit")
+    gill_offset_ratio: float = P(0.2, "-", status="placeholder")  # 口から鰓蓋までの距離 / 体長
+    vent_core: float = P(0.005, "m", status="ext")  # 点の湧き出し・吸い込みの頭打ちの半径
+
+
+@dataclass(frozen=True)
+class ContactParams:
+    """魚体と糸（ハリス・ウキ〜オモリ）の接触（2.5D、world.World._contact）。調査レポート §2.4, §5-7。"""
+
+    enabled: bool = P(True, "-", status="ext")
+    # 魚体を楕円体（半軸 = 体長/2・体高/2・体幅/2）とし、その何倍で接触とみなすか（ひれを含む外形の仮置き）
+    hull_scale: float = P(1.0, "-", status="placeholder")
+    # ζ ポイント（Sulaeman et al. 1999）: 吻端から体長のこの割合より前に触れると後退、後ろなら前進を続ける。位置は要原典確認
+    zeta_point: float = P(0.35, "-", status="placeholder")
+    # 前で触れたとき驚いて離れる確率（後ろで触れたときは反応しない）
+    front_alarm_prob: float = P(0.5, "-", status="placeholder")
+
+
+@dataclass(frozen=True)
 class CoreParams:
     env: EnvParams = field(default_factory=EnvParams)
     fish: FishParams = field(default_factory=FishParams)
@@ -421,6 +472,8 @@ class CoreParams:
     behavior: BehaviorParams = field(default_factory=BehaviorParams)
     scent: ScentParams = field(default_factory=ScentParams)
     groundbait: GroundbaitParams = field(default_factory=GroundbaitParams)
+    wake: WakeParams = field(default_factory=WakeParams)
+    contact: ContactParams = field(default_factory=ContactParams)
     sim: SimParams = field(default_factory=SimParams)
 
     @classmethod

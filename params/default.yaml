@@ -28,6 +28,7 @@ fish:
   heading_kp: {value: 60.0, unit: 1/s^2, status: ext}
   heading_kd: {value: 14.0, unit: 1/s, status: ext}
   count: {value: 1, unit: '-', status: ext}
+  home_spread: {value: 0.15, unit: m, status: placeholder}
   home_offset: {value: [0.5, -0.15], unit: m, status: ext}
   yaw_spread: {value: 1.5707963267948966, unit: rad, status: placeholder}
   turn_spread: {value: 0.7853981633974483, unit: rad, status: placeholder}
@@ -158,10 +159,11 @@ float:
   slice_length: {value: 0.004, unit: m, status: ext}
   exposure_marks_unbaited: {value: 13.0, unit: '-', status: ext}
   added_mass_coeff_normal: {value: 1.0, unit: '-', status: standard}
-  added_mass_ratio_axial: {value: 0.05, unit: '-', status: placeholder}
+  added_mass_ratio_axial: {value: 0.015, unit: '-', status: derived}
   end_drag_coeff: {value: 0.3, unit: '-', status: placeholder}
   contact_angle: {value: 1.5708, unit: rad, status: placeholder}
-  contact_line_friction: {value: 0.5, unit: Pa s, status: placeholder}
+  contact_line_friction: {value: 0.0008, unit: Pa s, status: derived}
+  meniscus_hysteresis: {value: 0.0, unit: '-', status: placeholder}
   main_line_attach: {value: 0.055, unit: m, status: ext}
 
 behavior:
@@ -245,6 +247,29 @@ groundbait:
   update_interval: {value: 0.005, unit: s, status: ext}
   flow_radius: {value: 0.15, unit: m, status: ext}
   nibble_search: {value: 0.03, unit: m, status: placeholder}
+
+wake:
+  enabled: {value: true, unit: '-', status: ext}
+  strouhal: {value: 0.3, unit: '-', status: lit}
+  tail_amplitude_ratio: {value: 0.2, unit: '-', status: lit}
+  min_beat_frequency: {value: 0.5, unit: Hz, status: placeholder}
+  max_beat_frequency: {value: 4.0, unit: Hz, status: placeholder}
+  ring_radius_ratio: {value: 0.3, unit: '-', status: placeholder}
+  core_ratio: {value: 0.2, unit: '-', status: placeholder}
+  decay_time: {value: 5.0, unit: s, status: placeholder}
+  drop_fraction: {value: 0.02, unit: '-', status: ext}
+  min_impulse: {value: 1.0e-06, unit: N s, status: ext}
+  max_rings: {value: 60, unit: '-', status: ext}
+  vent_volume: {value: 6.0e-06, unit: m^3, status: derived}
+  vent_frequency: {value: 0.363, unit: Hz, status: lit}
+  gill_offset_ratio: {value: 0.2, unit: '-', status: placeholder}
+  vent_core: {value: 0.005, unit: m, status: ext}
+
+contact:
+  enabled: {value: true, unit: '-', status: ext}
+  hull_scale: {value: 1.0, unit: '-', status: placeholder}
+  zeta_point: {value: 0.35, unit: '-', status: placeholder}
+  front_alarm_prob: {value: 0.5, unit: '-', status: placeholder}
 
 sim:
   dt_phys: {value: 0.001, unit: s, status: placeholder}

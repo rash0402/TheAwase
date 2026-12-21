@@ -16,6 +16,13 @@
 刻みは、ツン・消し込みの沈みが止まった後の段から数える（ツンで始まる刻みも刻みとして出す）。
 
 しきい値はすべて仮置き（文書 §8.2）。同じ型が続くあいだは 1 回だけ数える（不応期 refractory）。
+
+局面と直前の停止（調査レポート「ヘラブナのアタリとウキ挙動」§3・表 4、2026-12-21）:
+釣り人は振幅より「どの局面で出たか」と「直前にウキが止まっていたか」で読む［経験則］。各ラベルに
+    phase      落下（fall_until より前）／なじみ途中／なじみ切り後（h が settled_window 秒 settled_marks 未満の幅に
+               収まった後）／戻し中（なじみ切り後に、rise_window 秒で rise_marks 以上戻っている）
+    pre_still  沈み・浮き始めの直前 pre_still_window 秒の h の幅が pre_still_marks 未満
+を付け、strike_advice(label, phase) で表 4 の「合わせる／見送る」を返す（ログ・検証用。判定には使わない）。
 """
 
 from __future__ import annotations
@@ -44,6 +51,12 @@ class AtariThresholds:
     kizami_window: float = 1.5  # [s]
     kizami_count: int = 3
     after_tsun: float = 1.0  # [s]
+    settled_window: float = 1.0  # [s] なじみ切りの判定に見る長さ
+    settled_marks: float = 0.15  # この幅に収まったらなじみ切り
+    rise_window: float = 2.0  # [s]
+    rise_marks: float = 0.15  # rise_window 秒でこれ以上戻っていれば戻し中
+    pre_still_window: float = 0.3  # [s]
+    pre_still_marks: float = 0.15
 
 
 @dataclass
@@ -52,10 +65,35 @@ class AtariEvent:
     label: str  # tsun / keshikomi / kuiage / muzu / kizami / sawari
     h: float  # そのときの目盛り数
     onset: float | None = None  # 沈み始めの時刻（ムズッ: ゆっくり沈むので、検出 t より 0.2〜0.4 s 早い）
+    phase: str | None = None  # 落下 / なじみ途中 / なじみ切り後 / 戻し中
+    pre_still: bool | None = None  # 動き始めの直前にウキがほぼ止まっていた
 
     @property
     def name(self) -> str:
         return LABELS_JA[self.label]
+
+    @property
+    def advice(self) -> str:
+        return strike_advice(self.label, self.phase)
+
+
+def strike_advice(label: str, phase: str | None) -> str:
+    """表 4 の経験則による「合わせる／見送る」（ログ・検証用）。
+
+    なじみ切るまでの動きは見送る（マルキユー begin/09）。なじみ切り後・戻し中の鋭い縦の沈み（ツン・ムズッ）は合わせる。
+    エサ落ちを越える食い上げは合わせる。落下中の消し込みは即アワセ。刻みは記載なし。
+    """
+    if label == "sawari":
+        return "見送り"
+    if label == "keshikomi":
+        return "即アワセ" if phase == "落下" else "合わせ"
+    if label == "kuiage":
+        return "合わせ"
+    if label == "kizami":
+        return "記載なし"
+    if label in ("tsun", "muzu"):
+        return "見送り" if phase in ("落下", "なじみ途中") else "合わせ"
+    return "記載なし"
 
 
 LABELS_JA = {"tsun": "ツン", "keshikomi": "消し込み", "kuiage": "食い上げ", "muzu": "ムズッ", "kizami": "刻み", "sawari": "サワリ"}
@@ -64,10 +102,14 @@ LABELS_JA = {"tsun": "ツン", "keshikomi": "消し込み", "kuiage": "食い上
 class AtariLabeler:
     """h(t) を逐次与えてアタリの型を検出する。h0（エサ落ち目盛り）が None なら食い上げは判定しない。"""
 
-    def __init__(self, h0: float | None = None, th: AtariThresholds | None = None, settle: float = 0.0):
+    def __init__(self, h0: float | None = None, th: AtariThresholds | None = None, settle: float = 0.0,
+                 fall_until: float | None = None):
         self.h0 = h0
         self.th = th or AtariThresholds()
         self.settle = settle  # この時刻まではラベルを出さない（なじみの途中）
+        self.fall_until = fall_until  # この時刻まではウキが立つ前（落下）
+        self.long: collections.deque[tuple[float, float]] = collections.deque()  # 局面・直前の停止を見る長めの履歴
+        self.settled_at: float | None = None
         self.hist: collections.deque[tuple[float, float]] = collections.deque()
         self.events: list[AtariEvent] = []
         self._last: dict[str, float] = {}
@@ -80,9 +122,39 @@ class AtariLabeler:
             self._last[label] = t
             return None
         self._last[label] = t
-        ev = AtariEvent(t, label, h, onset)
+        t_on = self._onset(t, label, onset)
+        ev = AtariEvent(t, label, h, onset, self.phase(t_on), self._pre_still(t_on))
         self.events.append(ev)
         return ev
+
+    def phase(self, t: float) -> str:
+        if self.fall_until is not None and t < self.fall_until:
+            return "落下"
+        if self.settled_at is None:
+            return "なじみ途中"
+        th = self.th
+        old = [hh for tt, hh in self.long if tt <= t - th.rise_window + 1e-9]
+        now = [hh for tt, hh in self.long if tt <= t + 1e-9]
+        if old and now and now[-1] - old[-1] >= th.rise_marks and t - self.settled_at >= th.rise_window:
+            return "戻し中"
+        return "なじみ切り後"
+
+    def _onset(self, t: float, label: str, onset: float | None) -> float:
+        """動き始めの時刻。ツン・消し込みは直近 window_tsun 秒で最も高かった時刻、ほかは検出の window_tsun 秒前。"""
+        if onset is not None:
+            return onset
+        th = self.th
+        recent = [(tt, hh) for tt, hh in self.long if tt >= t - th.window_tsun]
+        if label in ("tsun", "keshikomi") and recent:
+            return max(reversed(recent), key=lambda x: x[1])[0]
+        return t - th.window_tsun
+
+    def _pre_still(self, onset: float) -> bool | None:
+        th = self.th
+        pre = [hh for tt, hh in self.long if onset - th.pre_still_window <= tt <= onset]
+        if len(pre) < 2 or self.long[0][0] > onset - th.pre_still_window + 1e-6:
+            return None
+        return max(pre) - min(pre) < th.pre_still_marks
 
     def feed(self, t: float, h: float) -> AtariEvent | None:
         th = self.th
@@ -90,6 +162,14 @@ class AtariLabeler:
         keep = max(th.window_tsun, th.sawari_window, th.muzu_window + max(th.window_tsun, th.muzu_pre_window), th.kizami_step_time, th.kizami_gap)
         while self.hist and self.hist[0][0] < t - keep:
             self.hist.popleft()
+        self.long.append((t, h))
+        keep_long = max(th.rise_window, th.settled_window) + th.muzu_window + th.pre_still_window + 0.1
+        while self.long and self.long[0][0] < t - keep_long:
+            self.long.popleft()
+        if self.settled_at is None and t >= self.settle and (self.fall_until is None or t >= self.fall_until):
+            win = [hh for tt, hh in self.long if tt >= t - th.settled_window]
+            if self.long[0][0] <= t - th.settled_window and max(win) - min(win) < th.settled_marks:
+                self.settled_at = t
         if t < self.settle:
             return None
         if h <= 0.0:
@@ -150,8 +230,9 @@ class AtariLabeler:
         return None
 
 
-def label_series(ts, hs, h0: float | None = None, th: AtariThresholds | None = None, settle: float = 0.0) -> list[AtariEvent]:
-    lab = AtariLabeler(h0, th, settle)
+def label_series(ts, hs, h0: float | None = None, th: AtariThresholds | None = None, settle: float = 0.0,
+                 fall_until: float | None = None) -> list[AtariEvent]:
+    lab = AtariLabeler(h0, th, settle, fall_until)
     for t, h in zip(ts, hs):
         lab.feed(float(t), float(h))
     return lab.events

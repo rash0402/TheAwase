@@ -121,7 +121,7 @@ class FloatBody:
         return self.exposure_length() / self.p.mark_spacing
 
     # -- 力 ---------------------------------------------------------------------
-    def compute(self, point_forces: list[tuple[float, np.ndarray]]) -> tuple[np.ndarray, float]:
+    def compute(self, point_forces: list[tuple[float, np.ndarray]], dt: float | None = None) -> tuple[np.ndarray, float]:
         """重心加速度と角加速度を返す。point_forces は (弧長 s, 力ベクトル) の並び。"""
         env, p = self.env, self.p
         rho, g, nu = env.rho_w, env.g, env.nu_w
@@ -189,6 +189,9 @@ class FloatBody:
             force += f_wl
             r_wl = (s_wl - self.s_com) * e
             torque += float(r_wl[0] * f_wl[1] - r_wl[1] * f_wl[0])
+            wl_cap = env.surface_tension * perim * p.meniscus_hysteresis
+        else:
+            wl_cap, r_wl = 0.0, None
 
         # 外力（糸）
         for s, fv in point_forces:
@@ -199,6 +202,15 @@ class FloatBody:
         # 付加質量・付加慣性
         m_n = self.mass + float((p.added_mass_coeff_normal * rho * math.pi * self.r**2 * self.ds * f).sum())
         m_a = self.mass + p.added_mass_ratio_axial * rho * self.submerged_volume
+
+        # 喫水線の接触角ヒステリシス（メニスカスの不感帯）: 接触線を動かすには最大 F_h = γ·πd·Δcosθ の力が要る。
+        # 軸方向の他の力と慣性で接触線を止められるなら止め（静止摩擦）、止められなければ F_h で逆らう（動摩擦）。
+        # 細いトップでは F_h/k が 0.1〜1 目盛りの不感帯になる（調査レポート「ヘラブナのアタリとウキ挙動」§1.5）
+        if wl_cap > 0.0 and dt is not None and dt > 0.0:
+            f_need = -(float(force @ e) + m_a * float(self.vel @ e) / dt)
+            f_fr = min(max(f_need, -wl_cap), wl_cap)
+            force = force + f_fr * e
+            torque += float(r_wl[0] * f_fr * e[1] - r_wl[1] * f_fr * e[0])
         i_eff = self.inertia + float(
             (p.added_mass_coeff_normal * rho * math.pi * self.r**2 * self.ds * f * (self.s_mid - self.s_com) ** 2).sum()
         )
