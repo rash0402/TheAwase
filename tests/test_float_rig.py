@@ -78,7 +78,8 @@ def test_long_run_is_stable_and_bounded(params):
     w.run(20.0)
     assert np.all(np.isfinite(w.float.pos)) and np.all(np.isfinite(w.sinker.pos))
     assert w.guard_trips == 0
-    assert 0.0 <= w.float.exposure_marks() <= 12.0
+    # エサを取られて両バリが空になってもエサ無しの露出（13 目盛り）を超えない
+    assert 0.0 <= w.float.exposure_marks() <= params.float.exposure_marks_unbaited + 0.3
 
 
 def test_sinking_main_line_sinks_float_on_lift():
@@ -101,3 +102,21 @@ def test_sinking_main_line_sinks_float_on_lift():
     assert lo < -0.5  # 沈む
     assert hi < 0.2  # 浮かない（一直線の道糸では約 8 目盛り浮く）
     assert w.guard_trips == 0
+
+
+@pytest.mark.slow
+def test_sinking_main_line_drift_is_slow():
+    """静水で沈む道糸の重さがウキを手前へ引く速さ。低 Re の抗力（White の下限・ウキ下の糸の Re 依存）で約 0.3 cm/s。
+
+    以前（C_D の外挿と一定値）は約 0.55 cm/s で寄り、投入から約 45 s でアワセのたるみが取りきれなかった。
+    """
+    p = CoreParams().override({"groundbait": {"enabled": False}})
+    w = World(p, with_fish=False)
+    w.run(5.0)
+    x0 = w.float.pos[0]
+    w.run(55.0)
+    drift = x0 - w.float.pos[0]
+    assert 0.0 < drift < 0.22  # 旧モデルは約 0.30 m
+    tip = w.rod.tip()
+    chord = float(np.hypot(*(w.float.point(w.main_attach_s) - tip)))
+    assert w.main_line.rest_length - chord < 0.28  # 竿を 0.3 rad 立てて取れるたるみの範囲

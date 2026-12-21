@@ -195,6 +195,11 @@ class LineParams:
     # 山邉ら（同 72(7):895–902, 2006）式 (13) に引用。a=0 なら normal_drag_coeff（一定）を使う
     main_cd_coeff: float = P(4.4123, "-", status="lit")
     main_cd_exponent: float = P(-0.2027, "-", status="lit")
+    # 低 Re の下限: C_D = max(上の式, White の円柱近似 1 + 10 Re^(-2/3))。山邉らの式は Re ≈ 20 以上（アワセの速さ）で同定され、
+    # 沈む糸の Re ≈ 1 では C_D を約 1/3 に見積もる（Lamb 1911 の理論・Tritton 1959 の実測は C_D ≈ 11〜14）。False で従来どおり
+    main_cd_white_floor: bool = P(True, "-", status="lit")
+    # ウキ下の道糸・ハリスの法線抗力にも上の Re 依存の C_D を使う（False で normal_drag_coeff 一定。低 Re で約 1/10 に過小）
+    tether_cd_re: bool = P(True, "-", status="lit")
     main_added_mass_coeff: float = P(1.0, "-", status="standard")  # 円柱の法線方向の付加質量係数
     main_sink_depth: float = P(0.20, "m", status="placeholder")  # 初期配置で沈めた道糸の最深部の水深（道糸を沈める）
     main_sink_span: float = P(0.5, "-", status="placeholder")  # 最深部の位置（ウキ足から竿先までの水平距離に対する比）

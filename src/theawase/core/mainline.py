@@ -15,6 +15,8 @@ import math
 
 import numpy as np
 
+from theawase.core.fluid import line_cd
+
 RHO_AIR = 1.2  # kg/m^3（空中の質点の抗力にだけ使う）
 
 
@@ -24,7 +26,8 @@ class SinkingLine:
     def __init__(self, name: str, E: float, diameter: float, density: float, rest_length: float, n_links: int,
                  damping_ratio: float, breaking_load: float, rho_w: float, g: float,
                  cd_normal: float, cf_tangent: float, added_mass_coeff: float,
-                 cd_re_coeff: float = 0.0, cd_re_exponent: float = 0.0, nu_w: float = 1.0e-6):
+                 cd_re_coeff: float = 0.0, cd_re_exponent: float = 0.0, nu_w: float = 1.0e-6,
+                 white_floor: bool = False):
         self.name = name
         self.diameter = diameter
         self.rest_length = rest_length
@@ -37,6 +40,7 @@ class SinkingLine:
         self.g = g
         self.cd_n = cd_normal
         self.cd_a, self.cd_b, self.nu = cd_re_coeff, cd_re_exponent, nu_w
+        self.white_floor = bool(white_floor)
         self.cf_t = cf_tangent
         self.ca = added_mass_coeff
         self.m_line = density * self.area * self.l0  # 1 質点あたりの糸の質量
@@ -136,7 +140,7 @@ class SinkingLine:
         sp_perp = np.hypot(vperp[:, 0], vperp[:, 1])
         if self.cd_a > 0.0:  # Re 依存（山邉ら 2005）
             re = np.clip(sp_perp * self.diameter / self.nu, 1.0, 1.0e4)
-            cd = self.cd_a * re ** self.cd_b
+            cd = line_cd(re, self.cd_a, self.cd_b, self.white_floor)  # 低 Re（沈降）は円柱の実測が下限
         else:
             cd = self.cd_n
         c_n = 0.5 * rho_f * cd * self.diameter * self.l0 * sp_perp + 1e-9

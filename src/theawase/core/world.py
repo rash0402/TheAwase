@@ -22,6 +22,8 @@ from typing import Callable
 
 import numpy as np
 
+from theawase.core.fluid import line_cd
+
 from theawase.core import rig_design
 from theawase.core.fish.behavior import FishObservation, HeraBrain
 from theawase.core.fish.body import Fish
@@ -147,7 +149,8 @@ class World:
         self.rng = np.random.default_rng(p.sim.seed)
 
         # --- 竿・ウキ・オモリ・ハリ ---
-        self.rod = Rod(p.rod, env.rho_w, env.nu_w, p.line.main_cd_coeff, p.line.main_cd_exponent, p.line.normal_drag_coeff)
+        self.rod = Rod(p.rod, env.rho_w, env.nu_w, p.line.main_cd_coeff, p.line.main_cd_exponent, p.line.normal_drag_coeff,
+                       white_floor=p.line.main_cd_white_floor)
         self.float = FloatBody(p.float, env)
         exp_unbaited = p.float.exposure_marks_unbaited * p.float.mark_spacing
         # 沈んだ道糸がウキ足を下へ引く力（エサ無しのトップの出は道糸を張った状態で合わせる）
@@ -349,7 +352,7 @@ class World:
         line = SinkingLine("main", L.E, L.main_diameter, L.main_density, length, L.main_links,
                            L.damping_ratio, L.main_break, env.rho_w, env.g, L.normal_drag_coeff,
                            L.main_tangent_drag_coeff, L.main_added_mass_coeff,
-                           L.main_cd_coeff, L.main_cd_exponent, env.nu_w)
+                           L.main_cd_coeff, L.main_cd_exponent, env.nu_w, L.main_cd_white_floor)
         line.place(path)
         return line
 
@@ -390,11 +393,18 @@ class World:
         if ln < 1e-9 or tether.broken:
             return np.zeros(2), np.zeros(2)
         t = d / ln
-        coef = -0.5 * self.params.env.rho_w * self.params.line.normal_drag_coeff * tether.diameter * 0.5 * ln
+        L, env = self.params.line, self.params.env
+        coef = -0.5 * env.rho_w * tether.diameter * 0.5 * ln
 
         def drag(v):
             v_perp = v - (v @ t) * t
-            return coef * math.hypot(v_perp[0], v_perp[1]) * v_perp
+            sp = math.hypot(v_perp[0], v_perp[1])
+            if L.tether_cd_re and L.main_cd_coeff > 0.0:  # 道糸と同じ Re 依存の C_D（低 Re は White の下限）
+                re = min(max(sp * tether.diameter / env.nu_w, 1.0), 1.0e4)
+                cd = float(line_cd(re, L.main_cd_coeff, L.main_cd_exponent, L.main_cd_white_floor))
+            else:
+                cd = L.normal_drag_coeff
+            return coef * cd * sp * v_perp
 
         return drag(va), drag(vb)
 
@@ -581,7 +591,12 @@ class World:
                 # 吸い込み流の中では物質微分の対流項が大きいので勾配を評価する
                 grad = self.velocity_gradient(b.pos) if any(f.suction.flow_speed() != 0.0 for f in self.fish) else None
                 acc_b = b.acceleration(f_bait[b.name], u, h, grad)
-                b.integrate(self._guard(acc_b, lim_a), h)
+                # エサの落ちた軽いハリ（約 0.03 g）は張ったハリスで正当に 5000 m/s² を超えて弾かれる。
+                # ハリスの切断荷重で決まる上限までは発散ではないので、ガードはそれを超えたときだけ働かせる
+                lim_b = lim_a
+                if not b.has_bait:
+                    lim_b = max(lim_a, self.harisu[b.name].breaking_load / b.effective_mass())
+                b.integrate(self._guard(acc_b, lim_b), h)
 
         for f in self.fish:
             cmd = commands[f.name]

@@ -119,3 +119,19 @@ def test_v5_float_signal_magnitudes():
             hold.append(w.float.exposure_length())
     marks = np.ptp(hold) / w.params.float.mark_spacing
     assert 0.3 < marks < 6.0
+
+
+@pytest.mark.slow
+def test_strike_reaches_hook_one_minute_after_cast():
+    """投入から 60 s 待っても、沈んだ道糸のたるみを竿 0.3 rad のアワセで取りきってハリが掛かる。
+
+    以前は糸の C_D を低 Re に外挿して沈む速さが約 1.8 倍、ウキ下の糸の抵抗が約 1/10 で、
+    ウキが約 0.55 cm/s で手前へ寄り、45 s 以降は 6 シードとも掛からなかった（調査メモ §7.17）。
+    """
+    p = CoreParams().override({"hook": {"mu_point": MU}})
+    w = bite_ready_world(p, seed=0, settle=60.0)
+    sim = Simulator(w)
+    run_until(sim, lambda w: w.fish[0].suction.phase.value == "suction", 2.0)
+    run_until(sim, lambda w: False, 0.15)
+    t0 = awase(sim, D_ANGLE, SHARP)
+    assert classify_awase(w.events, t0, 0.6) == "hooked"

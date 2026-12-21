@@ -22,14 +22,16 @@ import math
 
 import numpy as np
 
+from theawase.core.fluid import line_cd
 from theawase.core.params import RodParams
 
 
 class Rod:
     def __init__(self, p: RodParams, rho_w: float = 0.0, nu_w: float = 1.0e-6, cd_a: float = 0.0, cd_b: float = 0.0,
-                 cd_const: float = 1.2):
+                 cd_const: float = 1.2, white_floor: bool = False):
         self.p = p
         self.rho_w, self.nu_w, self.cd_a, self.cd_b, self.cd_const = rho_w, nu_w, cd_a, cd_b, cd_const
+        self.white_floor = bool(white_floor)
         self.last_water_torque = 0.0
         self.radius = p.prbm_gamma * p.length
         self.inertia = p.tip_mass_eq * self.radius**2
@@ -111,7 +113,7 @@ class Rod:
         vn = vh_n + s * self.beta_dot  # 竿に垂直な速度（ヒンジの並進 + 回転）
         if self.cd_a > 0.0:
             re = np.clip(np.abs(vn) * d / self.nu_w, 1.0, 1.0e4)
-            cd = self.cd_a * re**self.cd_b
+            cd = line_cd(re, self.cd_a, self.cd_b, self.white_floor)
         else:
             cd = self.cd_const
         df = -0.5 * self.rho_w * cd * d * np.abs(vn) * vn * ds

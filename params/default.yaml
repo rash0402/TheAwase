@@ -121,6 +121,8 @@ line:
   main_tangent_drag_coeff: {value: 0.02, unit: '-', status: placeholder}
   main_cd_coeff: {value: 4.4123, unit: '-', status: lit}
   main_cd_exponent: {value: -0.2027, unit: '-', status: lit}
+  main_cd_white_floor: {value: true, unit: '-', status: lit}
+  tether_cd_re: {value: true, unit: '-', status: lit}
   main_added_mass_coeff: {value: 1.0, unit: '-', status: standard}
   main_sink_depth: {value: 0.2, unit: m, status: placeholder}
   main_sink_span: {value: 0.5, unit: '-', status: placeholder}
