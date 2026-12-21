@@ -641,6 +641,8 @@ class UnderwaterView:
             lines.append(f"バラケ粒子 {len(snap.particles)} 個")
         for f in snap.fish:
             lines.append(f"魚: {f.state}  口 {f.gape * 1000:.1f} mm  吸込流 {f.flow_speed:+.2f} m/s")
+            # 魚は竿の面から水平に χ 回った自分の面を泳ぐ（この図は魚の面で描いている）
+            lines.append(f"   向き: 竿の面から水平に {math.degrees(f.yaw):+.0f}°")
         for ln in lines:
             text(surf, ln, (x0, y), 13, TEXT)
             y += 18

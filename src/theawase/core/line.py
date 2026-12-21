@@ -68,6 +68,25 @@ class Tether:
         self.peak_tension = max(self.peak_tension, t)
         return np.array([t * ux, t * uy])
 
+    def force_on_a3(self, pa: np.ndarray, va: np.ndarray, pb: np.ndarray, vb: np.ndarray) -> np.ndarray:
+        """force_on_a の 3D 版（オモリ〜口のハリス、plane.py）。"""
+        if self.broken:
+            self.tension = 0.0
+            return np.zeros(3)
+        r = pb - pa
+        d = math.sqrt(float(r @ r))
+        if d - self.rest_length <= 0.0 or d < 1e-12:
+            self.tension = 0.0
+            return np.zeros(3)
+        u = r / d
+        t = self.stiffness * (d - self.rest_length) + self.damping * float((vb - va) @ u)
+        if t <= 0.0:
+            self.tension = 0.0
+            return np.zeros(3)
+        self.tension = t
+        self.peak_tension = max(self.peak_tension, t)
+        return t * u
+
     def check_break(self) -> bool:
         """張力が直線強力を超えたら切断。切れた瞬間だけ True を返す。"""
         if not self.broken and self.tension > self.breaking_load:
