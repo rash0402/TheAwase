@@ -98,6 +98,7 @@ class FishBody:
             f_th *= p.thrust_max / n
         tau_th = self.inertia * (p.heading_kp * _wrap(psi_des - self.psi) - p.heading_kd * self.omega) + p.yaw_damping * self.omega
         tau_th = min(max(tau_th, -p.torque_max), p.torque_max)
+        self.last_thrust = f_th  # 水に渡す運動量（後流の渦輪, core/wake.py）
         force = f_th + f_drag
         tau = tau_th - p.yaw_damping * self.omega
         for at, fv in ext_forces:

@@ -37,6 +37,7 @@ from theawase.core.params import CoreParams
 from theawase.core.plane import FishPlane, rod3, swing_into_rod_plane
 from theawase.core.rod import Rod
 from theawase.core.tackle import BaitHook, BaitState, Sinker
+from theawase.core.wake import WakeField
 
 
 @dataclass
@@ -110,6 +111,9 @@ class Snapshot:
     main_line_points: tuple = ()  # 道糸の質点列（ウキ足 → 竿先）
     particles: tuple = ()  # バラケ粒子の位置 (x, y)
     particle_soluble: tuple = ()  # 各粒子の残りの可溶分（0〜1、描画の濃さ）
+
+
+_SEG_SAMPLES = np.array([0.0, 0.25, 0.5, 0.75, 1.0])  # 糸の区間の流速の標本点（端・1/4・中点・3/4・端）
 
 
 def _clamp(v: np.ndarray, limit: float) -> tuple[np.ndarray, bool]:
@@ -223,6 +227,7 @@ class World:
                 b.pos = self.sinker.pos + np.array([0.004 if b.name == "upper" else -0.004, 0.0])
 
         # --- 魚 ---
+        self.wake = WakeField(p.wake, p.fish, env.rho_w)
         self.mouth_model: MouthModel = mouth_factory(p) if mouth_factory else GeometricPunctureMouth(p)
         self.fish: list[Fish] = []
         self._fish_attach: dict[str, np.ndarray] = {}
@@ -230,8 +235,12 @@ class World:
         self.mood_in = mood or FishMood()
         self._spook_until: dict[str, float] = {}
         self._yaw_rng = np.random.default_rng([p.sim.seed, 0x7A77])
+        self._contact_rng = np.random.default_rng([p.sim.seed, 0xC0A7])  # 接触への反応（既存の乱数列を変えない）
+        self._released_at: dict[tuple[str, str], float] = {}  # (エサ, 魚) → 口から離した時刻
+        self._touching: dict[tuple[str, str], tuple[float, float]] = {}  # (糸, 魚) → (触れ始めた時刻, 押しのけ量の最大)
         if with_fish:
             lower = self.baits[1]
+            home_rng = np.random.default_rng([p.sim.seed, 0x40AE])
             for i in range(p.fish.count):
                 child = np.random.default_rng(self.rng.integers(2**63))
                 fish = Fish(f"fish{i}", p)
@@ -239,6 +248,9 @@ class World:
                     p.behavior, p.hold, child, water_temp=p.env.water_temp, caution_extra=self.mood_in.caution_extra)
                 fish.rng = child
                 fish.home = lower.pos + np.array(p.fish.home_offset) + np.array([0.0, -0.05 * i + self.mood_in.rise])
+                if i > 0 and p.fish.home_spread > 0.0:  # 2 尾目からは待機位置を散らす（寄りの密度の軸, fish.count）
+                    ang, rad = home_rng.uniform(0.0, 2.0 * math.pi), p.fish.home_spread * math.sqrt(home_rng.uniform())
+                    fish.home = fish.home + rad * np.array([math.cos(ang), math.sin(ang)])
                 fish.body.pos = fish.home.copy()
                 to_bait = lower.pos - fish.home
                 fish.body.psi = math.atan2(to_bait[1], to_bait[0])
@@ -286,33 +298,43 @@ class World:
         return self.groundbait.nearest_to(target.pos, self.params.groundbait.nibble_search, prefer=f.body.mouth())
 
     def water_velocity(self, pt: np.ndarray) -> np.ndarray:
-        u = np.zeros(2)
-        for f in self.fish:
-            u += f.flow_at(pt)
-        return u
+        """竿の面の点 pt での水の速度（魚体の流れ・吸い込み流・後流の渦輪・呼吸の流れ）。"""
+        return self.water_velocity_many(np.asarray(pt, float)[None, :])[0]
 
     def water_velocity_many(self, pts: np.ndarray) -> np.ndarray:
-        """複数点の流速 (n, 2)。魚体の双極子流はまとめて計算し、吸い込み流は吸っている魚だけ点ごとに足す。"""
+        """竿の面の複数点 (n, 2) での水の速度 (n, 2)。
+
+        魚体が押しのける流れ（等価球の双極子）・後流の渦輪・呼吸の流れは 3D（plane.py）で求めて竿の面の成分を取る。
+        吸い込み流は従来どおり魚の面の 2D 座標のまま重ねる（口はエサのそばで、取り込みの瞬間に面を口へ合わせるので差は小さい）。
+        """
         pts = np.asarray(pts, float)
-        u = np.zeros_like(pts)
+        n = len(pts)
+        u = np.zeros((n, 2))
+        if not self.fish:
+            return u
+        p3 = np.column_stack((pts, np.zeros(n)))
+        u3 = self.wake.velocity3(p3)
         for f in self.fish:
             b = f.body
-            r_vec = pts - b.pos
-            r = np.hypot(r_vec[:, 0], r_vec[:, 1])
+            c3, v3 = f.plane.point(b.pos), f.plane.vec(b.vel)
+            r_vec = p3 - c3
+            r = np.sqrt(np.einsum("nk,nk->n", r_vec, r_vec))
             big_r = b.sphere_radius
             inside = r <= big_r
             rs = np.where(inside, big_r, r)
             rh = r_vec / rs[:, None]
-            un = rh @ b.vel
+            un = rh @ v3
             coef = big_r**3 / (2.0 * rs**3)
-            ub = coef[:, None] * (3.0 * un[:, None] * rh - b.vel[None, :])
-            ub[inside] = b.vel
-            u += ub
+            ub = coef[:, None] * (3.0 * un[:, None] * rh - v3[None, :])
+            ub[inside] = v3
+            u3 += ub
+            if self.params.wake.enabled:
+                u3 += self.wake.respiration_velocity3(p3, f, self.t)
             if getattr(f.suction, "_u", 1.0) != 0.0:
                 mouth, axis = b.mouth(), b.axis()
-                for i in range(len(pts)):
+                for i in range(n):
                     u[i] += f.suction.flow_at(pts[i], mouth, axis)
-        return u
+        return u + u3[:, :2]
 
     def velocity_gradient(self, pt: np.ndarray, eps: float = 5e-4) -> np.ndarray:
         """流速勾配 J_ij = ∂u_i/∂x_j（中心差分）。"""
@@ -341,6 +363,7 @@ class World:
         b = f.held
         if b is None:
             return
+        self._released_at[(b.name, f.name)] = self.t  # 吐いた直後のハリスは口から出ていく途中（接触にしない）
         b.pos = np.array(pos, float)
         b.vel = np.array(vel, float)
         b._u_prev = None
@@ -421,8 +444,8 @@ class World:
             w2 = max(w2, tether.stiffness * (1.0 / m_s + 1.0 / mb))
         return max(1, int(math.ceil(math.sqrt(w2) * dt / self.params.sim.max_omega_dt)))
 
-    def _morison(self, tether: Tether, va: np.ndarray, vb: np.ndarray, pa: np.ndarray, pb: np.ndarray
-                 ) -> tuple[np.ndarray, np.ndarray]:
+    def _morison(self, tether: Tether, va: np.ndarray, vb: np.ndarray, pa: np.ndarray, pb: np.ndarray,
+                 flow_key: str | None = None) -> tuple[np.ndarray, np.ndarray]:
         """水中の糸区間の法線抗力（Morison 型）。区間の半分ずつを両端に持たせ、各端は自分の速度で抗力を受ける。
 
         区間の平均速度で求めて両端に等分すると、片端だけが速く動くとき（アワセでウキが引かれるなど）、
@@ -439,8 +462,9 @@ class World:
         t = d / ln
         L, env = self.params.line, self.params.env
         if L.tether_water_flow and self.fish:
-            s = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
-            u = self.water_velocity_many(pa[None, :] + s[:, None] * d[None, :])
+            u = getattr(self, "_seg_flow", {}).get(flow_key) if flow_key else None
+            if u is None:
+                u = self.water_velocity_many(pa[None, :] + _SEG_SAMPLES[:, None] * d[None, :])
             ua, ub = u[:3].mean(axis=0), u[2:].mean(axis=0)
         else:
             ua = ub = np.zeros(2)
@@ -459,6 +483,94 @@ class World:
             return coef * cd * sp * v_perp
 
         return drag(va, ua), drag(vb, ub)
+
+    def _contact_detour(self, pa: np.ndarray, pb: np.ndarray, key: str | None = None):
+        """糸の区間 pa→pb（竿の面）が魚体の楕円体を通るとき、糸が体の脇を回る点を返す（2.5D の接触）。
+
+        魚体は自分の面の中の楕円体（半軸 = 体長/2・体高/2・体幅/2 × hull_scale、plane.py で 3D に置く）。
+        区間上で楕円体に最も深く入る点 P* を、竿の面の中で区間に垂直に、魚の中心と反対側へ楕円体の表面まで押し出した点 q を
+        糸が通るとみなす（摩擦なしの滑車）。魚の運動量は糸の張力より桁違いに大きいので、接触は糸の経路を決める
+        変位の拘束として扱う（調査レポート「ヘラブナのアタリとウキ挙動」§2.4）。
+        端（エサ・オモリ）が体の中にあるとき（口元のエサなど）は口の扱いに任せて接触にしない。
+        戻り値: (q, 魚, q の速度, 押しのけ量 λ, 吻端からの位置の比 ξ) または None
+        """
+        cp = self.params.contact
+        if not cp.enabled or not self.fish:
+            return None
+        d2 = pb - pa
+        seg = math.hypot(d2[0], d2[1])
+        if seg < 1e-6:
+            return None
+        fp = self.params.fish
+        semi = cp.hull_scale * np.array([0.5 * fp.length, 0.5 * fp.body_depth, 0.5 * fp.body_width])
+        n2 = np.array([-d2[1], d2[0]]) / seg
+        best = None
+        grace = self.params.contact.release_grace
+        for f in self.fish:
+            if key is not None and self.t - self._released_at.get((key, f.name), -1e9) < grace:
+                continue
+            b, pl = f.body, f.plane
+            c3 = pl.point(b.pos)
+            e1, e2 = pl.vec(b.axis()), pl.vec(b.normal())
+            E = np.vstack((e1, e2, np.cross(e1, e2))) / semi[:, None]
+            q0 = E @ (rod3(pa) - c3)
+            qd = E @ rod3(d2)
+            if float(q0 @ q0) > (1.0 + math.sqrt(float(qd @ qd))) ** 2:
+                continue
+            q1 = q0 + qd
+            if float(q0 @ q0) < 1.0 or float(q1 @ q1) < 1.0:
+                continue  # 端が体の中（口元のエサなど）。口の扱いに任せる
+            s_star = min(max(-float(q0 @ qd) / max(float(qd @ qd), 1e-18), 0.0), 1.0)
+            qs = q0 + s_star * qd
+            rho2 = float(qs @ qs)
+            if rho2 >= 1.0:
+                continue
+            p_star = pa + s_star * d2
+            nn = n2 if float((p_star - c3[:2]) @ n2) >= 0.0 else -n2
+            qn = E @ rod3(nn)
+            A, B = float(qn @ qn), 2.0 * float(qs @ qn)
+            lam = (-B + math.sqrt(B * B - 4.0 * A * (rho2 - 1.0))) / (2.0 * A)
+            if best is None or lam > best[3]:
+                q = p_star + lam * nn
+                q_fish = pl.unpoint(rod3(q))
+                vq = pl.vec(b.point_velocity(q_fish))[:2]
+                xi = (0.5 * fp.length - float((rod3(q) - c3) @ e1)) / fp.length
+                best = (q, f, vq, lam, xi)
+        return best
+
+    def _tether_force(self, tether: Tether, key: str, pa, va, pb, vb, fish_ext) -> tuple[np.ndarray, np.ndarray]:
+        """糸の両端に働く力 (端 a, 端 b)。魚体に触れていれば体の脇を回る経路の長さで張力を求め、反力を魚に渡す。"""
+        self._contact_used.add(key)
+        hit = self._contact_detour(pa, pb, key) if not tether.broken else None
+        if hit is None:
+            for k in [k for k in self._touching if k[0] == key]:
+                t0, lam_max = self._touching.pop(k)
+                self._emit("line_release", line=key, fish=k[1], duration=self.t - t0, max_push=lam_max)
+            fa = tether.force_on_a(pa, va, pb, vb)
+            return fa, -fa
+        q, f, vq, lam, xi = hit
+        ra, rb = q - pa, q - pb
+        la, lb = max(math.hypot(*ra), 1e-9), max(math.hypot(*rb), 1e-9)
+        ua, ub = ra / la, rb / lb
+        rate = float((vq - va) @ ua) + float((vq - vb) @ ub)
+        t = tether.tension_from(la + lb, rate)
+        tether.tension = t
+        tether.peak_tension = max(tether.peak_tension, t)
+        fa, fb = t * ua, t * ub
+        if t > 0.0:
+            fish_ext[f.name].append((f.plane.unpoint(rod3(q)), f.plane.to_plane(rod3(-(fa + fb)))))
+        k = (key, f.name)
+        if k not in self._touching:
+            self._touching[k] = (self.t, lam)
+            front = xi < self.params.contact.zeta_point
+            self._emit("line_touch", line=key, fish=f.name, xi=xi, front=front)
+            # ζ ポイント（Sulaeman et al. 1999）より前で触れると後退しうる。後ろで触れたときは反応しない
+            if front and self._contact_rng.random() < self.params.contact.front_alarm_prob:
+                self._alarm(f, "line_touch")
+        else:
+            t0, lam_max = self._touching[k]
+            self._touching[k] = (t0, max(lam_max, lam))
+        return fa, fb
 
     # ------------------------------------------------------------------
     # 時間発展
@@ -561,9 +673,24 @@ class World:
             f.suction.step(h)
             f.body.protrusion = f.suction.protrusion()
 
-        # 3) 流れ場（自由なエサ・オモリの位置）
-        u_sinker = self.water_velocity(self.sinker.pos)
-        u_bait = {b.name: self.water_velocity(b.pos) for b in self.baits if b.state is BaitState.FREE}
+        # 3) 流れ場（自由なエサ・オモリの位置と、糸の区間の標本点）。1 回の呼び出しにまとめる
+        free = [b for b in self.baits if b.state is BaitState.FREE]
+        seg_ends = {}
+        if self.params.line.tether_water_flow and self.fish:
+            seg_ends["_float_sinker"] = (self.float.bottom_point(), self.sinker.pos)
+            for b in free:
+                seg_ends[b.name] = (self.sinker.pos, b.pos)
+        pts = [self.sinker.pos] + [b.pos for b in free]
+        for pa, pb in seg_ends.values():
+            pts.extend(pa + s_ * (pb - pa) for s_ in _SEG_SAMPLES)
+        u_all = self.water_velocity_many(np.array(pts))
+        u_sinker = u_all[0]
+        u_bait = {b.name: u_all[1 + i] for i, b in enumerate(free)}
+        k = 1 + len(free)
+        self._seg_flow = {}
+        for key in seg_ends:
+            self._seg_flow[key] = u_all[k:k + len(_SEG_SAMPLES)]
+            k += len(_SEG_SAMPLES)
 
         # 4) 糸の張力
         rod_tip, rod_tip_v = self.rod.tip(), self.rod.tip_velocity()
@@ -572,12 +699,14 @@ class World:
         top_p, top_v = fl.point(self.main_attach_s), fl.point_velocity(self.main_attach_s)
         bot_p, bot_v = fl.bottom_point(), fl.point_velocity(0.0)
         f_main, f_rod = self.main_line.prepare(top_p, top_v, rod_tip, rod_tip_v)
-        f_lower = self.lower_line.force_on_a(bot_p, bot_v, self.sinker.pos, self.sinker.vel)
-        drag_fl, drag_sk = self._morison(self.lower_line, bot_v, self.sinker.vel, bot_p, self.sinker.pos)
-        f_float_bottom = f_lower + drag_fl
-        f_sinker = -f_lower + drag_sk
-        f_bait: dict[str, np.ndarray] = {}
         fish_ext: dict[str, list] = {f.name: [] for f in self.fish}
+        self._contact_used: set[str] = set()
+        f_lower, f_lower_b = self._tether_force(self.lower_line, "_float_sinker", bot_p, bot_v, self.sinker.pos,
+                                                self.sinker.vel, fish_ext)
+        drag_fl, drag_sk = self._morison(self.lower_line, bot_v, self.sinker.vel, bot_p, self.sinker.pos, "_float_sinker")
+        f_float_bottom = f_lower + drag_fl
+        f_sinker = f_lower_b + drag_sk
+        f_bait: dict[str, np.ndarray] = {}
         mouth_results = {}
         for b in self.baits:
             tether = self.harisu[b.name]
@@ -606,10 +735,15 @@ class World:
                 fish_ext[b.holder.name].append((ep, pl.to_plane(-fs3)))
                 continue
             ep, ev = b.pos, b.vel
-            fs = tether.force_on_a(self.sinker.pos, self.sinker.vel, ep, ev)
-            dm_s, dm_b = self._morison(tether, self.sinker.vel, ev, self.sinker.pos, ep)
+            fs, fs_b = self._tether_force(tether, b.name, self.sinker.pos, self.sinker.vel, ep, ev, fish_ext)
+            dm_s, dm_b = self._morison(tether, self.sinker.vel, ev, self.sinker.pos, ep, b.name)
             f_sinker = f_sinker + fs + dm_s
-            f_bait[b.name] = -fs + dm_b
+            f_bait[b.name] = fs_b + dm_b
+
+        # 接触を解いていない糸（エサが口に入った・切れた等）の接触記録を閉じる
+        for k in [k for k in self._touching if k[0] not in self._contact_used]:
+            t0, lam_max = self._touching.pop(k)
+            self._emit("line_release", line=k[0], fish=k[1], duration=self.t - t0, max_push=lam_max)
 
         # 5) 口内の結果（フッキング判定）
         for name, res in mouth_results.items():
@@ -652,7 +786,7 @@ class World:
         self.main_line.integrate(h, self.water_velocity_many if (self.params.line.tether_water_flow and self.fish) else None)
         self.rod.integrate(self._guard(alpha_rod, lim_al), h)
 
-        acc_f, alpha_f = fl.compute([(self.main_attach_s, f_main), (0.0, f_float_bottom)])
+        acc_f, alpha_f = fl.compute([(self.main_attach_s, f_main), (0.0, f_float_bottom)], h)
         fl.integrate(self._guard(acc_f, lim_a), self._guard(alpha_f, lim_al), h)
 
         acc_s = self.sinker.acceleration(f_sinker, u_sinker, h)
@@ -677,6 +811,8 @@ class World:
             cmd = commands[f.name]
             acc, alpha = f.body.compute(cmd.v_des, cmd.psi_des, fish_ext[f.name])
             f.body.integrate(self._guard(acc, lim_a), self._guard(alpha, lim_al), h)
+            self.wake.accumulate(f, f.body.last_thrust, h)
+        self.wake.step(h)
 
         for b in self.baits:
             if b.state in (BaitState.HOOKED, BaitState.FOUL):

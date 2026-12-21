@@ -119,7 +119,9 @@ def test_swallow_moves_bait_to_back_of_mouth():
 def test_regrasp_after_spit():
     """吐き出した後、同じエサをまた吸い込みに来る（繰り返しのカラツンの素地）。"""
     p = CoreParams().override({
-        "behavior": {"regrasp_prob": 1.0, "hunger": 1.0, "inspect_time_mean": 0.2, "swallow_rate": 0.0},
+        # 事後動作は「その場」に固定する（潜行は保持が長く、潜った先から戻るのに時間がかかる。§7.20）
+        "behavior": {"regrasp_prob": 1.0, "hunger": 1.0, "inspect_time_mean": 0.2, "swallow_rate": 0.0,
+                     "hold_motion_prior": (1.0, 0.0, 0.0, 0.0), "kizami_prob": 0.0},
         "hold": {"T_hold_median": 0.2, "T_hold_logsigma": 0.01},
     })
     w = bite_ready_world(p, seed=1)
@@ -335,3 +337,14 @@ def test_muzu_gentle_take_sinks_float_slowly():
     assert nibble_captures <= 1
     assert len(drops) >= 3 and held >= 3
     assert np.median(drops) < 0.8  # 0.15 s での沈みはツン（1 目盛り以上）より小さい
+
+
+def test_dive_hold_is_longer():
+    """潜行（消し込み）を選んだ魚は保持の上限が dive_hold_factor 倍（深く食い込んだ魚, 調査メモ §7.20）。"""
+    durations = {}
+    for name, prior in (("stay", (1.0, 0.0, 0.0, 0.0)), ("dive", (0.0, 0.0, 1.0, 0.0))):
+        p = CoreParams().override({"behavior": {"hold_motion_prior": prior, "kizami_prob": 0.0}})
+        b = HeraBrain(p.behavior, p.hold, np.random.default_rng(3))
+        b._begin_hold(0.0, 1.0)
+        durations[name] = b.duration
+    assert durations["dive"] == pytest.approx(durations["stay"] * CoreParams().behavior.dive_hold_factor)
