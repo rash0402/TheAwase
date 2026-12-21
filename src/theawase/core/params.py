@@ -199,6 +199,11 @@ class LineParams:
     main_sink_depth: float = P(0.20, "m", status="placeholder")  # 初期配置で沈めた道糸の最深部の水深（道糸を沈める）
     main_sink_span: float = P(0.5, "-", status="placeholder")  # 最深部の位置（ウキ足から竿先までの水平距離に対する比）
     main_entry_span: float = P(0.15, "-", status="placeholder")  # 水面に出る点の位置（竿先からの水平距離の比）
+    # 糸（ハリス・ウキ〜オモリ・沈む道糸）の抗力を、魚の流れ（体の双極子流＋吸い込み流）に対する相対速度で求める。
+    # False なら静水（2026-12-21 以前の挙動）。調査レポート「ヘラブナのアタリとウキ挙動」§2.3
+    tether_water_flow: bool = P(True, "-", status="ext")
+    # ハリス・ウキ〜オモリの法線抗力係数を Re 依存（main_cd_coeff·Re^main_cd_exponent）にする。False なら normal_drag_coeff 一定
+    tether_cd_re_dependent: bool = P(True, "-", status="ext")
     sinker_density: float = P(11340.0, "kg/m^3", status="standard")
     sinker_drag_shape_factor: float = P(1.5, "-", status="placeholder")
     sinker_added_mass_coeff: float = P(0.5, "-", status="standard")

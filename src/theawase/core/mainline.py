@@ -104,7 +104,8 @@ class SinkingLine:
         self.force_a = T[0] * u[0]
         return self.force_a, -T[-1] * u[-1]
 
-    def integrate(self, h: float) -> None:
+    def integrate(self, h: float, flow=None) -> None:
+        """flow: 点列 (n, 2) → 流速 (n, 2)。与えると抗力を水に対する相対速度で求める（None なら静水）。"""
         if self._cache is None:
             return
         P, V, u, ln, ext, T = self._cache
@@ -131,8 +132,10 @@ class SinkingLine:
         # 抗力（質点の接線方向 = 両隣を結ぶ向き、係数は凍結）
         tan = P[2:] - P[:-2]
         tan /= np.maximum(np.hypot(tan[:, 0], tan[:, 1]), 1e-12)[:, None]
-        vpar_s = np.einsum("ij,ij->i", v, tan)
-        vperp = v - vpar_s[:, None] * tan
+        uw = flow(x) * wet[:, None] if flow is not None else 0.0
+        vr = v - uw
+        vpar_s = np.einsum("ij,ij->i", vr, tan)
+        vperp = vr - vpar_s[:, None] * tan
         sp_perp = np.hypot(vperp[:, 0], vperp[:, 1])
         if self.cd_a > 0.0:  # Re 依存（山邉ら 2005）
             re = np.clip(sp_perp * self.diameter / self.nu, 1.0, 1.0e4)
@@ -144,7 +147,7 @@ class SinkingLine:
         tt = np.einsum("ni,nj->nij", tan, tan)
         eye = np.eye(2)[None, :, :]
         C = c_n[:, None, None] * (eye - tt) + c_t[:, None, None] * tt
-        f -= np.einsum("nij,nj->ni", C, v)
+        f -= np.einsum("nij,nj->ni", C, vr)
 
         # 区間の剛性・減衰の行列（張っている区間のみ）
         uu = np.einsum("ni,nj->nij", u, u)
@@ -196,7 +199,7 @@ class StraightLine:
         self.tip_tension = self.t.tension
         return self.force_a, -self.force_a
 
-    def integrate(self, h: float) -> None:
+    def integrate(self, h: float, flow=None) -> None:
         pass
 
     def points(self, pa, pb):

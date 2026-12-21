@@ -277,6 +277,29 @@ class World:
             u += f.flow_at(pt)
         return u
 
+    def water_velocity_many(self, pts: np.ndarray) -> np.ndarray:
+        """複数点の流速 (n, 2)。魚体の双極子流はまとめて計算し、吸い込み流は吸っている魚だけ点ごとに足す。"""
+        pts = np.asarray(pts, float)
+        u = np.zeros_like(pts)
+        for f in self.fish:
+            b = f.body
+            r_vec = pts - b.pos
+            r = np.hypot(r_vec[:, 0], r_vec[:, 1])
+            big_r = b.sphere_radius
+            inside = r <= big_r
+            rs = np.where(inside, big_r, r)
+            rh = r_vec / rs[:, None]
+            un = rh @ b.vel
+            coef = big_r**3 / (2.0 * rs**3)
+            ub = coef[:, None] * (3.0 * un[:, None] * rh - b.vel[None, :])
+            ub[inside] = b.vel
+            u += ub
+            if getattr(f.suction, "_u", 1.0) != 0.0:
+                mouth, axis = b.mouth(), b.axis()
+                for i in range(len(pts)):
+                    u[i] += f.suction.flow_at(pts[i], mouth, axis)
+        return u
+
     def velocity_gradient(self, pt: np.ndarray, eps: float = 5e-4) -> np.ndarray:
         """流速勾配 J_ij = ∂u_i/∂x_j（中心差分）。"""
         ex, ey = np.array([eps, 0.0]), np.array([0.0, eps])
@@ -384,19 +407,38 @@ class World:
 
         区間の平均速度で求めて両端に等分すると、片端だけが速く動くとき（アワセでウキが引かれるなど）、
         止まっている側の端まで逆向きに押されてしまう（糸はたるんでいれば押せない）。
+
+        抗力は水に対する相対速度 v − u_w で求める（調査レポート「ヘラブナのアタリとウキ挙動」§2.3, §5-1）。
+        u_w は各端が受け持つ半区間の 3 点（端・1/4・中点）での魚の流れ（体の双極子流＋吸い込み流）の平均。
+        C_D は糸径基準の Re で決める（line.tether_cd_re_dependent。道糸と同じ山邉らの式 a·Re^b、§5-2）。
         """
         d = pb - pa
         ln = math.hypot(d[0], d[1])
         if ln < 1e-9 or tether.broken:
             return np.zeros(2), np.zeros(2)
         t = d / ln
-        coef = -0.5 * self.params.env.rho_w * self.params.line.normal_drag_coeff * tether.diameter * 0.5 * ln
+        L, env = self.params.line, self.params.env
+        if L.tether_water_flow and self.fish:
+            s = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
+            u = self.water_velocity_many(pa[None, :] + s[:, None] * d[None, :])
+            ua, ub = u[:3].mean(axis=0), u[2:].mean(axis=0)
+        else:
+            ua = ub = np.zeros(2)
+        half = 0.5 * env.rho_w * tether.diameter * 0.5 * ln
+        re_dep = L.tether_cd_re_dependent and L.main_cd_coeff > 0.0
 
-        def drag(v):
-            v_perp = v - (v @ t) * t
-            return coef * math.hypot(v_perp[0], v_perp[1]) * v_perp
+        def drag(v, uw):
+            vr = v - uw
+            v_perp = vr - (vr @ t) * t
+            sp = math.hypot(v_perp[0], v_perp[1])
+            if re_dep:
+                re = min(max(sp * tether.diameter / env.nu_w, 1.0), 1.0e4)
+                cd = L.main_cd_coeff * re ** L.main_cd_exponent
+            else:
+                cd = L.normal_drag_coeff
+            return -half * cd * sp * v_perp
 
-        return drag(va), drag(vb)
+        return drag(va, ua), drag(vb, ub)
 
     # ------------------------------------------------------------------
     # 時間発展
@@ -564,7 +606,7 @@ class World:
 
         # 6) 積分
         alpha_rod = self.rod.angular_acceleration(f_rod)
-        self.main_line.integrate(h)
+        self.main_line.integrate(h, self.water_velocity_many if (self.params.line.tether_water_flow and self.fish) else None)
         self.rod.integrate(self._guard(alpha_rod, lim_al), h)
 
         acc_f, alpha_f = fl.compute([(self.main_attach_s, f_main), (0.0, f_float_bottom)])

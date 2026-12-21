@@ -93,3 +93,46 @@ def test_rod_tip_water_drag_opposes_motion():
     rod.p = dataclasses.replace(rod.p, tip_diameter=0.0)
     rod.beta = rod.hand_angle
     assert rod.water_torque() == 0.0
+
+
+def test_fish_flow_reaches_harisu_drag():
+    """糸の抗力は魚の流れに対する相対速度で決まる（調査レポート「ヘラブナのアタリとウキ挙動」§2.3）。
+
+    止まったハリスの脇を魚が泳ぐと、体の双極子流でハリスが押される。tether_water_flow=False なら静水なので 0。
+    Re 依存の C_D（低 Re で大きい）は一定値 1.2 より抗力が大きい。
+    """
+    from theawase.core import World
+
+    def drag_with(**line):
+        w = World(CoreParams().override({"line": line}))
+        tether = w.harisu["lower"]
+        pa, pb = w.sinker.pos.copy(), w.baits[1].pos.copy()
+        f = w.fish[0]
+        f.body.pos = 0.5 * (pa + pb) + np.array([f.body.sphere_radius + 0.03, 0.0])  # 中点の 3 cm 脇
+        f.body.vel = np.array([-0.10, 0.0])  # 糸へ向かって 10 cm/s
+        z = np.zeros(2)
+        da, db = w._morison(tether, z, z, pa, pb)
+        return np.hypot(*da) + np.hypot(*db), w.water_velocity_many(np.array([0.5 * (pa + pb)]))[0]
+
+    full, u_mid = drag_with()
+    assert np.hypot(*u_mid) > 1e-3  # 中点で 1 mm/s 以上の流れ
+    assert full > 0.0
+    still, _ = drag_with(tether_water_flow=False)
+    assert still == 0.0
+    const_cd, _ = drag_with(tether_cd_re_dependent=False)
+    assert full > 2.0 * const_cd
+
+
+def test_water_velocity_many_matches_pointwise():
+    from theawase.core import World
+
+    w = World(CoreParams())
+    f = w.fish[0]
+    f.body.vel = np.array([0.05, -0.02])
+    f.suction.strike()
+    for _ in range(5):
+        f.suction.step(1e-3)
+    pts = f.body.mouth() + np.array([[0.005, 0.0], [0.02, 0.01], [0.0, -0.05], [0.3, 0.2]])
+    many = w.water_velocity_many(pts)
+    for p, u in zip(pts, many):
+        np.testing.assert_allclose(u, w.water_velocity(p), atol=1e-12)

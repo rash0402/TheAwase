@@ -125,6 +125,8 @@ line:
   main_sink_depth: {value: 0.2, unit: m, status: placeholder}
   main_sink_span: {value: 0.5, unit: '-', status: placeholder}
   main_entry_span: {value: 0.15, unit: '-', status: placeholder}
+  tether_water_flow: {value: true, unit: '-', status: ext}
+  tether_cd_re_dependent: {value: true, unit: '-', status: ext}
   sinker_density: {value: 11340.0, unit: kg/m^3, status: standard}
   sinker_drag_shape_factor: {value: 1.5, unit: '-', status: placeholder}
   sinker_added_mass_coeff: {value: 0.5, unit: '-', status: standard}
