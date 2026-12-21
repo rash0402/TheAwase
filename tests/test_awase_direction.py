@@ -1,0 +1,131 @@
+"""合わせの向きの 3D 化（plane.py: 魚の面とオモリ〜口のハリス）と手前引きの入力。"""
+
+import math
+
+import numpy as np
+import pytest
+
+from theawase.core.fish.body import Fish
+from theawase.core.hooking import GeometricPunctureMouth, MouthContents, contact_site, mouth_frame
+from theawase.core.params import CoreParams
+from theawase.core.plane import FishPlane, swing_into_rod_plane
+from theawase.game.session import AwaseDetector, GameSession, SessionConfig
+
+
+def test_plane_identity_when_yaw_zero():
+    pl = FishPlane(0.0, 1.3)
+    p2 = np.array([1.7, -0.9])
+    assert np.allclose(pl.point(p2), [1.7, -0.9, 0.0])
+    assert np.allclose(pl.unpoint(pl.point(p2)), p2)
+    assert np.allclose(pl.to_plane(np.array([0.2, -0.1, 0.5])), [0.2, -0.1])
+
+
+def test_plane_turn_keeps_body_point_and_roundtrip():
+    pl = FishPlane(0.4, 1.0)
+    body_x = 1.25
+    before = pl.point(np.array([body_x, -1.0]))
+    pl.turn(1.1, body_x)
+    after = pl.point(np.array([body_x, -1.0]))
+    assert np.allclose(before, after)  # 魚体の中心まわりに回る
+    p2 = np.array([1.4, -0.8])
+    assert np.allclose(pl.unpoint(pl.point(p2)), p2)
+
+
+def test_swing_into_rod_plane_keeps_tippet_length():
+    sinker = np.array([6.0, -1.0])
+    p3 = np.array([6.1, -1.3, 0.2])
+    p2, _ = swing_into_rod_plane(p3, np.zeros(3), sinker)
+    d3 = np.linalg.norm(p3 - np.array([sinker[0], sinker[1], 0.0]))
+    assert math.isclose(np.linalg.norm(p2 - sinker), d3, rel_tol=1e-12)
+
+
+def _fish_at(mouth2, psi=0.0, plane=None):
+    p = CoreParams()
+    f = Fish("f", p)
+    f.body.psi = psi
+    f.body.pos = np.array(mouth2) - p.fish.mouth_offset * f.body.axis()
+    if plane is not None:
+        f.plane = plane
+    return f
+
+
+def test_dorsal_stays_up_for_left_facing_fish():
+    """2D で左を向いた魚も、3D の口座標では背側 e2 が上（腹を上にしない）。"""
+    for psi in (0.1, math.pi - 0.1):
+        fr = mouth_frame(_fish_at((1.0, -1.0), psi))
+        assert fr.e2[1] > 0.9
+
+
+def test_line_from_the_side_reaches_mouth_frame():
+    """オモリが魚の面の外にあると、糸の向きに口座標の左右（e3）成分が出る。"""
+    sinker = np.array([0.0, -0.6, 0.0])
+    # 魚の面を竿の面に一致させたまま、オモリの真下 → 面内なので左右成分なし
+    fr = mouth_frame(_fish_at((0.0, -1.0)))
+    t = (sinker - fr.mouth) / np.linalg.norm(sinker - fr.mouth)
+    assert abs(t @ fr.e3) < 1e-9
+    # オモリの真下から 0.3 m 離れて、そこで 90° 向きを変えた魚
+    pl = FishPlane(0.0, 0.0)
+    f = _fish_at((0.3, -1.0), plane=pl)
+    pl.turn(math.pi / 2, float(f.body.pos[0]))
+    fr = mouth_frame(f)
+    t = (sinker - fr.mouth) / np.linalg.norm(sinker - fr.mouth)
+    assert abs(t @ fr.e3) > 0.2
+
+
+def test_contact_site_labels():
+    mouth = GeometricPunctureMouth(CoreParams())
+    mc = MouthContents(bait=None, depth=0.0, lateral=0.0, roll=0.0)
+    g, w = 0.01, 0.012
+    for pt, kind, label in (((0, 0.004, 0.0), "lip", "upper"), ((0, -0.004, 0.0), "lip", "lower"),
+                            ((0, 0.001, 0.0058), "lip", "corner"), ((-0.01, 0.0, 0.005), "wall", "wall")):
+        mc.contact_point, mc.contact_kind = np.array(pt, float), kind
+        assert contact_site(mc, g, w) == label
+    assert mouth is not None
+
+
+def test_pull_detector_and_pivot():
+    cfg = SessionConfig()
+    det = AwaseDetector(cfg)
+    t0 = None
+    for k in range(40):
+        t = k / 60
+        pull = 0.0 if k < 10 else -min((k - 10) * 0.02, 0.3)  # 1.2 m/s で手前へ
+        r = det.feed_pull(t, pull)
+        t0 = t0 if t0 is not None else r
+    assert t0 is not None and abs(t0 - 10 / 60) < 1e-9
+    s = GameSession(seed=3)
+    x0 = s.world.rod.pivot[0]
+    for _ in range(5):
+        s.update(1 / 60, s.rest_angle, -0.2)
+    assert math.isclose(s.world.rod.pivot[0], x0 - 0.2, abs_tol=1e-9)
+    for _ in range(3):
+        s.update(1 / 60, s.rest_angle, -5.0)  # 範囲で止まる
+    assert math.isclose(s.world.rod.pivot[0], x0 + cfg.pull_min, abs_tol=1e-9)
+
+
+@pytest.mark.slow
+def test_yaw_zero_matches_default_geometry_outcome():
+    """竿の面に正対した検証シナリオでは、魚の向き（χ, 向きの変化）を入れても結果は変わらない。
+
+    ハリスはオモリからほぼ鉛直に垂れ、糸は口軸にほぼ直角に上から来るため（検討レポート §3）。
+    """
+    from theawase.core import Simulator
+    from theawase.core.hooking import classify_awase
+    from theawase.core.scenarios import awase, bite_ready_world, run_until
+
+    def trial(seed, over):
+        p = CoreParams().override({"fish": over})
+        w = bite_ready_world(p, seed=seed)
+        sim = Simulator(w)
+        run_until(sim, lambda w: w.fish[0].suction.phase.value == "suction", 2.0)
+        run_until(sim, lambda w: False, 0.15)
+        t0 = awase(sim, 0.3, 0.15)
+        return classify_awase(w.events, t0, 0.6), w
+
+    for seed in (0, 1):
+        flat, _ = trial(seed, {"yaw_spread": 0.0, "turn_spread": 0.0})
+        r, w = trial(seed, {"yaw_spread": 1.5, "turn_spread": 0.8})
+        assert r == flat
+        if r == "hooked":
+            site = next(e.detail["site"] for e in w.events if e.kind == "hooked")
+            assert site == "upper"

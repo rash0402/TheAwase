@@ -71,6 +71,14 @@ class FishParams:
     heading_kd: float = P(14.0, "1/s", status="ext")
     count: int = P(1, "-", status="ext")  # 魚の数
     home_offset: tuple[float, float] = P((0.5, -0.15), "m", status="ext")  # 下バリのエサから見た待機位置
+    # 魚の面の水平角 χ（竿の鉛直面からのずれ）の分布の半幅: χ ~ U[−yaw_spread, yaw_spread]（投ごとに 1 回）。
+    # π/2 で、左右どちら向きかと合わせて全方位から寄る（寄る方位に偏りがないという仮定）。0 で従来の 2D と同じ
+    yaw_spread: float = P(1.5707963267948966, "rad", status="placeholder")
+    # 咥えた後に向きを変える量 Δχ ~ U[−turn_spread, turn_spread]（魚体の中心まわり）と、その速さの上限。
+    # オモリの真下から離れた魚が向きを変えると、糸が口の横から来て口角に掛かりうる（Johannes 1981 の機序）。
+    # 量と速さの実測はない。0 で向きを変えない
+    turn_spread: float = P(0.7853981633974483, "rad", status="placeholder")
+    turn_rate: float = P(1.0, "rad/s", status="placeholder")  # behavior.max_turn_rate（首振り制限）と同じ値
 
 
 # ---------------------------------------------------------------------------

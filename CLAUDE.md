@@ -6,7 +6,7 @@
 
 **TheAwase** は「アワセの瞬間」のみに特化した、物理駆動型ヘラブナ釣りシミュレータ。
 v0.2.0 で旧 Pygame 版を破棄し、描画から分離した**物理コア**（`src/theawase/core/`）をゼロから作り直した。
-ゲーム画面は `src/theawase/game/`（pygame-ce）。コアの `Snapshot` を読んで描画し、手元の竿角だけを入力として渡す。
+ゲーム画面は `src/theawase/game/`（pygame-ce）。コアの `Snapshot` を読んで描画し、手元の竿角と前後位置（マウス上下・左右）を入力として渡す。
 魚の絵は `assets/fish/` の切り抜き画像（`game/fishart.py` の `PhotoHeraArtist`、作り直しは `tools/cut_fish_sprites.py`）。
 ゲーム側に正解タイミングの窓やゲージは持たない（結果は `classify_awase` で物理イベントから決める）。
 
@@ -48,7 +48,7 @@ theawase-sim --seconds 30   # ヘッドレス実行
 - **パラメータの集中管理**: 物理定数はすべて `core/params.py` の dataclass に置き、`params/default.yaml` を再生成して同期する
   （`save_params(CoreParams(), "params/default.yaml", header=...)`）。テスト `test_default_yaml_matches_code_defaults` が不一致を検出する。
 - 新しいパラメータには単位と区分（lit / derived / empirical / placeholder / standard / inherited / ext）を `P(...)` で付ける。
-- **座標系**: x 水平（釣り人から沖へ正）、y 鉛直上向き正、y=0 が水面。2D 鉛直面。
+- **座標系**: x 水平（釣り人から沖へ正）、y 鉛直上向き正、y=0 が水面。2D 鉛直面。魚は竿の面を水平角 χ だけ回した自分の鉛直面を動き、オモリ〜口のハリスと口内の幾何だけ 3D（`core/plane.py`、2.5D）。左向きの魚も口座標の背側は上（`hooking.mouth_frame`）。
 - **単位系**: SI（m, kg, s, N, Pa）、角度は rad。
 - **安全ガード**: 加速度・角加速度の上限で発散を防ぎ、上限に当たった回数を `World.guard_trips` に記録する（0 が正常）。
 - **言語**: コード（変数名・関数名）は英語、コメント・ドキュメント・ユーザー向け文字列は日本語。

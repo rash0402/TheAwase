@@ -20,6 +20,7 @@ import numpy as np
 
 from theawase.core.fish.suction import MullerSuction, SuctionModel
 from theawase.core.params import CoreParams, EnvParams, FishParams
+from theawase.core.plane import FishPlane
 
 
 def _wrap(a: float) -> float:
@@ -126,6 +127,8 @@ class Fish:
         self.hooked = False
         self.home = np.zeros(2)
         self.last_command = None
+        self.plane = FishPlane()  # 魚が動く鉛直面（竿の面を水平に χ 回した面, plane.py）
+        self.yaw_target: float | None = None  # 咥えている間に向かう向き χ
 
     @property
     def state_name(self) -> str:

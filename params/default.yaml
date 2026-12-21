@@ -29,6 +29,9 @@ fish:
   heading_kd: {value: 14.0, unit: 1/s, status: ext}
   count: {value: 1, unit: '-', status: ext}
   home_offset: {value: [0.5, -0.15], unit: m, status: ext}
+  yaw_spread: {value: 1.5707963267948966, unit: rad, status: placeholder}
+  turn_spread: {value: 0.7853981633974483, unit: rad, status: placeholder}
+  turn_rate: {value: 1.0, unit: rad/s, status: placeholder}
 
 suction:
   gape_rest: {value: 0.005, unit: m, status: derived}

@@ -33,6 +33,7 @@ import numpy as np
 from theawase.core import fluid
 from theawase.core.line import Tether
 from theawase.core.params import CoreParams
+from theawase.core.plane import FishPlane, rod3
 from theawase.core.tackle import BaitHook
 
 
@@ -87,11 +88,71 @@ class MouthContents:
 @dataclass
 class MouthStepResult:
     outcome: MouthOutcome
-    sinker_force: np.ndarray  # オモリに働くハリス張力（時間平均）
-    fish_forces: list  # [(作用点, 力)]（時間平均）
-    eye_world: np.ndarray
+    sinker_force: np.ndarray  # オモリに働くハリス張力（時間平均, 竿の面の 2D）
+    fish_forces: list  # [(作用点, 力)]（時間平均, 魚の面の 2D）
+    eye_world: np.ndarray  # ハリの目（魚の面の 2D 座標）
     eye_velocity: np.ndarray
     tension: float
+    eye_world3: np.ndarray | None = None  # ハリの目の 3D 位置（plane.py の座標）
+    eye_velocity3: np.ndarray | None = None
+
+
+@dataclass
+class MouthFrame:
+    """口座標系の 3D 表現（plane.py）。e2 は常に背側（上向き成分が正）。"""
+
+    plane: FishPlane
+    e1: np.ndarray
+    e2: np.ndarray
+    e3: np.ndarray
+    mouth: np.ndarray  # 3D
+    v_mouth: np.ndarray  # 3D
+    mouth2: np.ndarray  # 魚の面の 2D
+    e1_2: np.ndarray
+    e2_2: np.ndarray
+
+    def unpoint(self, p3: np.ndarray) -> np.ndarray:
+        return self.plane.unpoint(p3)
+
+
+def mouth_frame(fish) -> MouthFrame:
+    """魚の口座標系を 3D で作る。
+
+    2D の魚体は左を向くと法線 n = (−sin ψ, cos ψ) が下を向き、腹を上にした姿になる。3D では
+    左向きは鉛直軸まわりに 180° 回った姿なので、背側 e2 = facing · n（facing = sign(cos ψ)）とする。
+    """
+    body = fish.body
+    plane = getattr(fish, "plane", None) or FishPlane()
+    a2 = body.axis()
+    facing = 1.0 if a2[0] >= 0.0 else -1.0
+    n2 = facing * body.normal()
+    m2 = body.mouth()
+    e1, e2 = plane.vec(a2), plane.vec(n2)
+    e3 = np.cross(e1, e2)
+    m3 = plane.point(m2)
+    v3 = plane.vec(body.point_velocity(m2))
+    if plane.yaw_rate != 0.0:
+        v3 = v3 + plane.turn_velocity(m3, plane.point(body.pos))
+    return MouthFrame(plane, e1, e2, e3, m3, v3, m2, a2, n2)
+
+
+def mouth_facing(fish) -> float:
+    """口座標の背側 e2 と 2D 法線の符号の関係（右向き +1, 左向き −1）。"""
+    return 1.0 if fish.body.axis()[0] >= 0.0 else -1.0
+
+
+def contact_site(mc: "MouthContents", gape: float, width: float) -> str | None:
+    """接触部位: upper（上唇）/ lower（下唇）/ corner（口角）/ wall（口腔壁）。"""
+    if mc.contact_point is None:
+        return None
+    if mc.contact_kind == "wall":
+        return "wall"
+    c = mc.contact_point
+    u = c[1] / max(0.5 * gape, 1e-9)
+    v = c[2] / max(0.5 * width, 1e-9)
+    if abs(v) > abs(u):
+        return "corner"
+    return "upper" if u > 0.0 else "lower"
 
 
 class MouthModel(Protocol):
@@ -205,7 +266,7 @@ class GeometricPunctureMouth:
         eta = min(max(eta, -0.5 * gape), 0.5 * gape)
         a = mouth + eta * e2
         r1 = a - eye
-        l1 = math.hypot(r1[0], r1[1])
+        l1 = math.sqrt(float(r1 @ r1))
         l1_dot = mc.depth_rate * float(e1 @ r1) / l1 if l1 > 1e-12 else mc.depth_rate
         u = _unit(sinker_pos - a)
         return a - u * l1, v_mouth - u * l1_dot
@@ -224,14 +285,14 @@ class GeometricPunctureMouth:
     # -- 段階 1: エサごと口腔内 -------------------------------------------------
     def _step_embedded(self, fish, mc, tether, sinker_pos, sinker_vel, dt) -> MouthStepResult:
         p = self.p
-        body, suction = fish.body, fish.suction
-        e1, e2 = body.axis(), body.normal()
-        mouth = body.mouth()
-        v_mouth = body.point_velocity(mouth)
+        suction = fish.suction
+        fr = mouth_frame(fish)
+        e1, e2, mouth, v_mouth = fr.e1, fr.e2, fr.mouth, fr.v_mouth
+        sp3, sv3 = rod3(sinker_pos), rod3(sinker_vel)
         b = mc.bait
-        # ハリスは口裂を通って口の外へ出る（経路の扱いは line_end）
-        vend, vend_v = self.line_end(mouth, v_mouth, e1, e2, mc, suction.gape(), sinker_pos)
-        f_sinker = tether.force_on_a(sinker_pos, sinker_vel, vend, vend_v)
+        # ハリスは口裂を通って口の外へ出る（経路の扱いは line_end）。オモリ〜口は 3D で張る
+        vend, vend_v = self.line_end(mouth, v_mouth, e1, e2, mc, suction.gape(), sp3)
+        f_sinker3 = tether.force_on_a3(sp3, sv3, vend, vend_v)
         t_mag = tether.tension
         mc.peak_tension = max(mc.peak_tension, t_mag)
 
@@ -264,9 +325,13 @@ class GeometricPunctureMouth:
         elif mc.depth < 0.0:
             outcome = MouthOutcome.EXPELLED
 
-        eye = mouth - mc.depth * e1 + mc.lateral * e2
-        eye_v = v_mouth - mc.depth_rate * e1
-        result = MouthStepResult(outcome, f_sinker, [(mouth, -f_sinker)], eye, eye_v, t_mag)
+        eye3 = mouth - mc.depth * e1 + mc.lateral * e2
+        eye_v3 = v_mouth - mc.depth_rate * e1
+        eye = fr.mouth2 - mc.depth * fr.e1_2 + mc.lateral * fr.e2_2
+        eye_v = fish.body.point_velocity(fr.mouth2) - mc.depth_rate * fr.e1_2
+        f_sinker = f_sinker3[:2].copy()
+        f_fish = fr.plane.to_plane(-f_sinker3)
+        result = MouthStepResult(outcome, f_sinker, [(fr.mouth2, f_fish)], eye, eye_v, t_mag, eye3, eye_v3)
 
         # 張力がエサ保持力を超えるとハリがエサから抜ける（口唇でエサが止まっているとき）。
         # 抜ける瞬間を dt_strike の分解能で求め、残りの時間はハリの運動として解く
@@ -275,10 +340,10 @@ class GeometricPunctureMouth:
             h = dt / n_sub
             for k in range(1, n_sub + 1):
                 tau = k * h
-                sp = sinker_pos + sinker_vel * tau
+                sp = sp3 + sv3 * tau
                 dvec = sp - (vend + vend_v * tau)
-                d = math.hypot(dvec[0], dvec[1])
-                rate = float((sinker_vel - vend_v) @ (dvec / d)) if d > 1e-12 else 0.0
+                d = math.sqrt(float(dvec @ dvec))
+                rate = float((sv3 - vend_v) @ (dvec / d)) if d > 1e-12 else 0.0
                 if tether.tension_from(d, rate) > b.bait_p.hook_hold_force:
                     mc.phase = HookPhase.SLIDING
                     mc.eye = np.array([-mc.depth, mc.lateral, 0.0])
@@ -287,7 +352,7 @@ class GeometricPunctureMouth:
                     sub = self._step_hook(fish, mc, tether, sinker_pos + sinker_vel * (dt - rest), sinker_vel, rest)
                     wa, wb = (dt - rest) / dt, rest / dt
                     sub.sinker_force = wa * f_sinker + wb * sub.sinker_force
-                    sub.fish_forces = [(at, wb * fv) for at, fv in sub.fish_forces] + [(mouth, -wa * f_sinker)]
+                    sub.fish_forces = [(at, wb * fv) for at, fv in sub.fish_forces] + [(fr.mouth2, wa * f_fish)]
                     return sub
         return result
 
@@ -295,31 +360,31 @@ class GeometricPunctureMouth:
     def _step_hook(self, fish, mc, tether, sinker_pos, sinker_vel, dt) -> MouthStepResult:
         p = self.p
         hp, tp = p.hook, p.tissue
-        body, suction = fish.body, fish.suction
-        e1, e2 = body.axis(), body.normal()
-        mouth = body.mouth()
-        v_mouth = body.point_velocity(mouth)
+        suction = fish.suction
+        fr = mouth_frame(fish)
+        e1, e2, e3, mouth, v_mouth = fr.e1, fr.e2, fr.e3, fr.mouth, fr.v_mouth
+        sinker_pos, sinker_vel = rod3(sinker_pos), rod3(sinker_vel)
         g, w = suction.gape(), suction.mouth_width()
         m_h = hp.mass + 0.5 * p.env.rho_w * (hp.mass / hp.density)
 
         n_sub = max(1, int(math.ceil(dt / p.sim.dt_strike - 1e-9)))
         h = dt / n_sub
-        f_sink_acc = np.zeros(2)
-        f_fish_acc = np.zeros(2)
+        f_sink_acc = np.zeros(3)
+        f_fish_acc = np.zeros(3)
         outcome = MouthOutcome.NONE
         t_mag = 0.0
 
         def world_of(v3: np.ndarray) -> np.ndarray:
-            return mouth + v3[0] * e1 + v3[1] * e2
+            return mouth + v3[0] * e1 + v3[1] * e2 + v3[2] * e3
 
         def world_dir(v3: np.ndarray) -> np.ndarray:
-            return v3[0] * e1 + v3[1] * e2
+            return v3[0] * e1 + v3[1] * e2 + v3[2] * e3
 
         # ハリスの口外方向（目→オモリ）。目が口内にある間だけ口内方向 t_in を更新する
         eye_w = world_of(mc.eye)
         dvec = sinker_pos - eye_w
         t_hat = _unit(dvec)
-        t_hat_m = np.array([t_hat @ e1, t_hat @ e2, 0.0])
+        t_hat_m = np.array([t_hat @ e1, t_hat @ e2, t_hat @ e3])  # 左右成分も通す（3D の糸の向き）
         if mc.phase is HookPhase.SLIDING and mc.eye[0] < 0.0:
             mc.t_in = self.inside_direction(mc.eye, t_hat_m, g, w)
         delta_off, d_p = self.point_offset(mc.t_in, mc.roll)
@@ -327,15 +392,15 @@ class GeometricPunctureMouth:
         # 糸は口裂の縁で折れ曲がっても摩擦なしで滑るので、t_in 方向の駆動は張力そのもの。
         # 折れ曲がりの反力 T (t̂ − t_in) は口唇（魚体）が受ける
         drive_proj = 1.0
-        bend = t_hat - tin_w if mc.eye[0] < 0.0 else np.zeros(2)
-        f_bend_acc = np.zeros(2)
+        bend = t_hat - tin_w if mc.eye[0] < 0.0 else np.zeros(3)
+        f_bend_acc = np.zeros(3)
 
         i = 0
         for i in range(n_sub):
             eye_w = world_of(mc.eye) + v_mouth * (i * h)
             eye_v = v_mouth + mc.lam_rate * tin_w
             dvec = sinker_pos + sinker_vel * (i * h) - eye_w
-            d = math.hypot(dvec[0], dvec[1])
+            d = math.sqrt(float(dvec @ dvec))
             uvec = dvec / d if d > 1e-12 else t_hat
             rate = float((sinker_vel - eye_v) @ uvec)
             t_mag = tether.tension_from(d, rate)
@@ -433,10 +498,13 @@ class GeometricPunctureMouth:
         eye_w = world_of(mc.eye)
         eye_v = v_mouth + mc.lam_rate * tin_w
         contact = world_of(mc.contact_point) if mc.contact_point is not None else mouth
-        fish_forces = [(mouth, f_bend_acc / n_done)]
+        to2 = fr.plane.to_plane
+        fish_forces = [(fr.mouth2, to2(f_bend_acc / n_done))]
         if mc.phase in (HookPhase.DEFORM, HookPhase.CUTTING, HookPhase.SEATED):
-            fish_forces.append((contact, f_fish_acc / n_done))
-        return MouthStepResult(outcome, f_sink_acc / n_done, fish_forces, eye_w, eye_v, t_mag)
+            fish_forces.append((fr.unpoint(contact), to2(f_fish_acc / n_done)))
+        eye2 = fr.unpoint(eye_w)
+        eye_v2 = to2(eye_v)
+        return MouthStepResult(outcome, (f_sink_acc / n_done)[:2].copy(), fish_forces, eye2, eye_v2, t_mag, eye_w, eye_v)
 
 
 # ---------------------------------------------------------------------------
