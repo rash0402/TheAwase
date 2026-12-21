@@ -1,0 +1,560 @@
+"""ワールド: 竿・道糸・ウキ・オモリ・ハリス・エサ・魚を物理的因果で結合する。
+
+力の伝達経路（すべて張力のみの糸か流体を介し、直結係数は持たない）:
+
+    手元(入力) → 竿(PRBM) ─道糸─ ウキ(剛体) ─道糸─ オモリ ─ハリス×2─ ハリ+エサ
+                                                              │
+                                       魚(剛体) ── 吸い込み流・魚体まわりの流れ ──┘
+                                       （口の中ではハリス張力が口唇・組織を介して魚体に掛かる）
+
+時間積分は全要素同時の半陰的オイラー法（シンプレクティック・オイラー）:
+全状態から力を計算 → 速度更新 → 新速度で位置更新。更新順序による因果の歪みがない。
+刻み dt_phys（既定 1 ms）で最も硬い糸の固有角振動数 ω に対し ω·dt が閾値を超える場合
+（エサが溶けてハリだけになった等）は自動でサブステップに分割する。口内のハリと組織の
+接触は hooking 側で dt_strike（0.1 ms）のサブステップに分けて解く（文書 §7.5, §9）。
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Callable
+
+import numpy as np
+
+from theawase.core import rig_design
+from theawase.core.fish.behavior import FishObservation, HeraBrain
+from theawase.core.fish.body import Fish
+from theawase.core.float_body import FloatBody
+from theawase.core.hooking import GeometricPunctureMouth, HookPhase, MouthModel, MouthOutcome, rupture_force
+from theawase.core.line import Tether
+from theawase.core.params import CoreParams
+from theawase.core.rod import Rod
+from theawase.core.tackle import BaitHook, BaitState, Sinker
+
+
+@dataclass
+class Event:
+    t: float
+    kind: str  # capture / lip_block / expelled / slipped / shallow / hooked / foul / tippet_break / line_break / bait_dropped / hook_free
+    detail: dict = field(default_factory=dict)
+
+
+@dataclass
+class BaitSnapshot:
+    name: str
+    pos: tuple[float, float]
+    state: str
+    bait_diameter: float
+    tension: float
+    hook_phase: str | None = None
+    depth: float | None = None
+    contact: str | None = None
+    penetration: float | None = None
+
+
+@dataclass
+class FishSnapshot:
+    name: str
+    pos: tuple[float, float]
+    psi: float
+    mouth: tuple[float, float]
+    state: str
+    gape: float
+    flow_speed: float
+    suction_phase: str
+    holding: str | None
+
+
+@dataclass
+class Snapshot:
+    """描画・記録用の読み取り専用スナップショット。"""
+
+    t: float
+    rod_tip: tuple[float, float]
+    rod_hinge: tuple[float, float]
+    rod_pivot: tuple[float, float]
+    rod_bend: float
+    float_top: tuple[float, float]
+    float_bottom: tuple[float, float]
+    float_angle: float
+    float_exposure_marks: float
+    sinker: tuple[float, float]
+    main_line_tension: float
+    lower_line_tension: float
+    baits: list[BaitSnapshot]
+    fish: list[FishSnapshot]
+    result: str | None
+
+
+def _clamp(v: np.ndarray, limit: float) -> tuple[np.ndarray, bool]:
+    if not np.all(np.isfinite(v)):
+        return np.zeros_like(v), True
+    n = math.hypot(v[0], v[1])
+    if n > limit:
+        return v * (limit / n), True
+    return v, False
+
+
+def _clamp_scalar(x: float, limit: float) -> tuple[float, bool]:
+    if not math.isfinite(x):
+        return 0.0, True
+    if abs(x) > limit:
+        return math.copysign(limit, x), True
+    return x, False
+
+
+def _mu(a: float, b: float) -> float:
+    return a * b / (a + b)
+
+
+class World:
+    def __init__(
+        self,
+        params: CoreParams | None = None,
+        *,
+        start: str = "hanging",
+        with_fish: bool = True,
+        brain_factory: Callable[[Fish, np.random.Generator], object] | None = None,
+        mouth_factory: Callable[[CoreParams], MouthModel] | None = None,
+    ):
+        """start: "hanging"（ハリスが張って静止）/ "cast"（エサがオモリ脇にあり、なじみが進む）"""
+        self.params = p = params or CoreParams()
+        env = p.env
+        self.t = 0.0
+        self.events: list[Event] = []
+        self.result: str | None = None
+        self.guard_trips = 0
+        self.rng = np.random.default_rng(p.sim.seed)
+
+        # --- 竿・ウキ・オモリ・ハリ ---
+        self.rod = Rod(p.rod)
+        self.float = FloatBody(p.float, env)
+        exp_unbaited = p.float.exposure_marks_unbaited * p.float.mark_spacing
+        if p.line.sinker_mass is None:
+            m_s = rig_design.sinker_mass_for_exposure(self.float, exp_unbaited, p.hook, 2, p.line, env)
+        else:
+            m_s = p.line.sinker_mass
+        self.sinker = Sinker(p.line, m_s, env)
+        self.baits = [
+            BaitHook("upper", p.hook, p.bait, p.bait.on_upper, env),
+            BaitHook("lower", p.hook, p.bait, p.bait.on_lower, env),
+        ]
+        self.harisu_length = {"upper": p.line.tippet_upper_length, "lower": p.line.tippet_length}
+
+        # --- 糸 ---
+        L = p.line
+        m_float = self.float.mass
+        self.main_line = Tether.make("main", L.E, L.main_diameter, L.air_length, L.damping_ratio,
+                                     _mu(p.rod.tip_mass_eq, m_float), L.main_break)
+        self.lower_line = Tether.make("lower", L.E, L.main_diameter, L.float_to_sinker, L.damping_ratio,
+                                      _mu(m_float, self.sinker.effective_mass()), L.main_break)
+        self.harisu = {
+            b.name: Tether.make(f"harisu_{b.name}", L.E, L.tippet_diameter, self.harisu_length[b.name], L.damping_ratio,
+                                _mu(self.sinker.effective_mass(), b.effective_mass()), L.tippet_break)
+            for b in self.baits
+        }
+
+        # --- 初期配置（直立・静止のつり合い） ---
+        rho = env.rho_w
+        apparent = self.sinker.mass - rho * self.sinker.volume
+        if start == "hanging":
+            apparent += sum(b.mass - rho * b.volume for b in self.baits)
+        elif start == "cast":
+            apparent += sum(b.hook_p.mass * (1 - rho / b.hook_p.density) for b in self.baits)
+        else:
+            raise ValueError(f"未知の start: {start}")
+        tip_y = rig_design.equilibrium_exposure(self.float, apparent, env)
+        rod_tip = self.rod.tip()
+        dy = rod_tip[1] - tip_y
+        dist = L.initial_slack_ratio * L.air_length
+        dx = math.sqrt(max(dist * dist - dy * dy, 0.0))
+        self.float.place_upright(tip_y, rod_tip[0] + dx)
+        stretch = apparent * env.g / self.lower_line.stiffness
+        self.sinker.pos = self.float.bottom_point() - np.array([0.0, L.float_to_sinker + stretch])
+        for b in self.baits:
+            if start == "hanging":
+                w = (b.mass - rho * b.volume) * env.g
+                b.pos = self.sinker.pos - np.array([0.0, self.harisu_length[b.name] + w / self.harisu[b.name].stiffness])
+            else:
+                b.pos = self.sinker.pos + np.array([0.004 if b.name == "upper" else -0.004, 0.0])
+
+        # --- 魚 ---
+        self.mouth_model: MouthModel = mouth_factory(p) if mouth_factory else GeometricPunctureMouth(p)
+        self.fish: list[Fish] = []
+        self._fish_attach: dict[str, np.ndarray] = {}
+        self._s1_prev: dict[tuple[str, str], float] = {}
+        if with_fish:
+            lower = self.baits[1]
+            for i in range(p.fish.count):
+                child = np.random.default_rng(self.rng.integers(2**63))
+                fish = Fish(f"fish{i}", p)
+                fish.brain = brain_factory(fish, child) if brain_factory else HeraBrain(p.behavior, p.hold, child)
+                fish.rng = child
+                fish.home = lower.pos + np.array(p.fish.home_offset) + np.array([0.0, -0.05 * i])
+                fish.body.pos = fish.home.copy()
+                to_bait = lower.pos - fish.home
+                fish.body.psi = math.atan2(to_bait[1], to_bait[0])
+                self.fish.append(fish)
+
+    # ------------------------------------------------------------------
+    # 入力
+    # ------------------------------------------------------------------
+    def set_hand(self, pivot, angle: float, pivot_vel=(0.0, 0.0), angle_rate: float = 0.0) -> None:
+        self.rod.set_hand(np.asarray(pivot, float), angle, np.asarray(pivot_vel, float), angle_rate)
+
+    # ------------------------------------------------------------------
+    # 補助
+    # ------------------------------------------------------------------
+    def _emit(self, kind: str, **detail) -> None:
+        clean = {k: (float(v) if isinstance(v, (np.floating, float)) else v) for k, v in detail.items()}
+        self.events.append(Event(self.t, kind, clean))
+
+    def scent_at(self, pt: np.ndarray) -> float:
+        """エサの溶解を湧き出しとする定常拡散・減衰場の濃度 [kg/m^3]。"""
+        sp = self.params.scent
+        c = 0.0
+        for b in self.baits:
+            if b.state is not BaitState.FREE or b.dissolve_rate <= 0.0:
+                continue
+            r = max(math.hypot(*(pt - b.pos)), b.bait_radius, 1e-3)
+            q = b.bait_p.density * b.dissolve_rate
+            c += q / (4.0 * math.pi * sp.diffusivity * r) * math.exp(-r / sp.decay_length)
+        return c
+
+    def water_velocity(self, pt: np.ndarray) -> np.ndarray:
+        u = np.zeros(2)
+        for f in self.fish:
+            u += f.flow_at(pt)
+        return u
+
+    def velocity_gradient(self, pt: np.ndarray, eps: float = 5e-4) -> np.ndarray:
+        """流速勾配 J_ij = ∂u_i/∂x_j（中心差分）。"""
+        ex, ey = np.array([eps, 0.0]), np.array([0.0, eps])
+        dx = (self.water_velocity(pt + ex) - self.water_velocity(pt - ex)) / (2 * eps)
+        dy = (self.water_velocity(pt + ey) - self.water_velocity(pt - ey)) / (2 * eps)
+        return np.column_stack((dx, dy))
+
+    def _attached_point(self, b: BaitHook) -> tuple[np.ndarray, np.ndarray]:
+        f = b.holder
+        off = self._fish_attach[b.name]
+        hp = f.body.pos + off[0] * f.body.axis() + off[1] * f.body.normal()
+        return hp, f.body.point_velocity(hp)
+
+    def _attach_to_fish(self, b: BaitHook, f: Fish, pt: np.ndarray) -> None:
+        r = pt - f.body.pos
+        self._fish_attach[b.name] = np.array([r @ f.body.axis(), r @ f.body.normal()])
+
+    def _release(self, f: Fish, pos: np.ndarray, vel: np.ndarray, strip_bait: bool) -> None:
+        b = f.held
+        if b is None:
+            return
+        b.pos = np.array(pos, float)
+        b.vel = np.array(vel, float)
+        b._u_prev = None
+        if strip_bait:
+            b.strip_bait()
+        b.state = BaitState.FREE
+        b.holder = None
+        f.held = None
+        f.mouth_state = None
+        f.suction.set_holding(False)
+        self._s1_prev[(f.name, b.name)] = f.body.to_mouth_frame(b.pos)[0]
+
+    def _substeps(self, dt: float) -> int:
+        m_fl = self.float.axial_mass
+        m_s = self.sinker.effective_mass()
+        w2 = self.main_line.stiffness * (1.0 / self.params.rod.tip_mass_eq + 1.0 / m_fl)
+        w2 = max(w2, self.lower_line.stiffness * (1.0 / m_fl + 1.0 / m_s))
+        for b in self.baits:
+            tether = self.harisu[b.name]
+            if tether.broken:
+                continue
+            mb = b.effective_mass() if b.state is BaitState.FREE else 1.0e3
+            w2 = max(w2, tether.stiffness * (1.0 / m_s + 1.0 / mb))
+        return max(1, int(math.ceil(math.sqrt(w2) * dt / self.params.sim.max_omega_dt)))
+
+    def _morison(self, tether: Tether, va: np.ndarray, vb: np.ndarray, pa: np.ndarray, pb: np.ndarray) -> np.ndarray:
+        """水中の糸区間の法線抗力（Morison 型）。両端に半分ずつ配る値を返す。"""
+        d = pb - pa
+        ln = math.hypot(d[0], d[1])
+        if ln < 1e-9 or tether.broken:
+            return np.zeros(2)
+        t = d / ln
+        v = 0.5 * (va + vb)
+        v_perp = v - (v @ t) * t
+        sp = math.hypot(v_perp[0], v_perp[1])
+        f = -0.5 * self.params.env.rho_w * self.params.line.normal_drag_coeff * tether.diameter * ln * sp * v_perp
+        return 0.5 * f
+
+    # ------------------------------------------------------------------
+    # 時間発展
+    # ------------------------------------------------------------------
+    def step(self, dt: float | None = None) -> None:
+        dt = self.params.sim.dt_phys if dt is None else dt
+        n = self._substeps(dt)
+        h = dt / n
+        for _ in range(n):
+            self._substep(h)
+
+    def run(self, seconds: float) -> None:
+        for _ in range(int(round(seconds / self.params.sim.dt_phys))):
+            self.step()
+
+    def _choose_target(self, f: Fish) -> BaitHook | None:
+        mouth = f.body.mouth()
+        cands = [b for b in self.baits if b.state is BaitState.FREE and b.has_bait]
+        if not cands:
+            return None
+        return min(cands, key=lambda b: math.hypot(*(b.pos - mouth)))
+
+    def _guard(self, v, limit):
+        if isinstance(v, np.ndarray):
+            out, tripped = _clamp(v, limit)
+        else:
+            out, tripped = _clamp_scalar(v, limit)
+        if tripped:
+            self.guard_trips += 1
+        return out
+
+    def _substep(self, h: float) -> None:
+        p = self.params
+        lim_a = p.sim.max_acceleration
+        lim_al = p.sim.max_angular_acceleration
+        self.t += h
+
+        # 1) 行動層 → 指令（行動層は物理状態を読むだけ）
+        commands = {}
+        for f in self.fish:
+            target = self._choose_target(f)
+            held_t = self.harisu[f.held.name].tension if f.held is not None else 0.0
+            obs = FishObservation(
+                t=self.t, pos=f.body.pos.copy(), vel=f.body.vel.copy(), psi=f.body.psi,
+                mouth=f.body.mouth(), target=None if target is None else target.pos.copy(),
+                scent=self.scent_at(f.body.mouth()), holding=f.held is not None, held_tension=held_t,
+                suction_busy=f.suction.busy, captured=f.held is not None, hooked=f.hooked, home=f.home,
+            )
+            cmd = f.brain.decide(obs, h)
+            f.last_command = cmd
+            commands[f.name] = cmd
+            if cmd.strike and f.held is None and not f.hooked:
+                f.suction.strike()
+            if cmd.spit and f.held is not None and not f.hooked:
+                if f.suction.expel():
+                    self._emit("expel_start", fish=f.name, bait=f.held.name)
+
+        # 2) 口の運動
+        for f in self.fish:
+            f.suction.set_holding(f.held is not None)
+            f.suction.step(h)
+            f.body.protrusion = f.suction.protrusion()
+
+        # 3) 流れ場（自由なエサ・オモリの位置）
+        u_sinker = self.water_velocity(self.sinker.pos)
+        u_bait = {b.name: self.water_velocity(b.pos) for b in self.baits if b.state is BaitState.FREE}
+
+        # 4) 糸の張力
+        rod_tip, rod_tip_v = self.rod.tip(), self.rod.tip_velocity()
+        fl = self.float
+        top_p, top_v = fl.top_point(), fl.point_velocity(fl.total_length)
+        bot_p, bot_v = fl.bottom_point(), fl.point_velocity(0.0)
+        f_main = self.main_line.force_on_a(top_p, top_v, rod_tip, rod_tip_v)
+        f_lower = self.lower_line.force_on_a(bot_p, bot_v, self.sinker.pos, self.sinker.vel)
+        drag_lower = self._morison(self.lower_line, bot_v, self.sinker.vel, bot_p, self.sinker.pos)
+        f_float_bottom = f_lower + drag_lower
+        f_sinker = -f_lower + drag_lower
+        f_bait: dict[str, np.ndarray] = {}
+        fish_ext: dict[str, list] = {f.name: [] for f in self.fish}
+        mouth_results = {}
+        for b in self.baits:
+            tether = self.harisu[b.name]
+            if b.state is BaitState.DETACHED or tether.broken:
+                f_bait[b.name] = np.zeros(2)
+                continue
+            if b.state is BaitState.IN_MOUTH:
+                f = b.holder
+                res = self.mouth_model.step(f, f.mouth_state, tether, self.sinker.pos, self.sinker.vel, h)
+                mouth_results[b.name] = res
+                f_sinker = f_sinker + res.sinker_force
+                fish_ext[f.name].extend(res.fish_forces)
+                f_bait[b.name] = np.zeros(2)
+                b.pos, b.vel = res.eye_world.copy(), res.eye_velocity.copy()
+                continue
+            if b.state in (BaitState.HOOKED, BaitState.FOUL):
+                ep, ev = self._attached_point(b)
+            else:
+                ep, ev = b.pos, b.vel
+            fs = tether.force_on_a(self.sinker.pos, self.sinker.vel, ep, ev)
+            dm = self._morison(tether, self.sinker.vel, ev, self.sinker.pos, ep)
+            f_sinker = f_sinker + fs + dm
+            f_bait[b.name] = -fs + dm
+            if b.state in (BaitState.HOOKED, BaitState.FOUL):
+                fish_ext[b.holder.name].append((ep, -fs))
+
+        # 5) 口内の結果（フッキング判定）
+        for name, res in mouth_results.items():
+            b = next(x for x in self.baits if x.name == name)
+            f = b.holder
+            mc = f.mouth_state
+            if res.outcome is MouthOutcome.HOOKED:
+                b.state = BaitState.HOOKED
+                f.hooked = True
+                f.held = None
+                self._attach_to_fish(b, f, res.eye_world)
+                self.result = self.result or "hooked"
+                self._emit("hooked", fish=f.name, bait=b.name, contact=mc.contact_kind,
+                           rupture_speed=mc.rupture_speed, peak_tension=mc.peak_tension)
+            elif res.outcome is MouthOutcome.EXPELLED:
+                # 吐出相なら通常の吐き出し、そうでなければ張力でエサごと引き抜かれた（すっぽ抜け）
+                kind = "expelled" if f.suction.flow_speed() < 0.0 else "slipped"
+                self._emit(kind, fish=f.name, bait=b.name, phase="embedded", contact=None,
+                           gape=f.suction.gape(), peak_tension=mc.peak_tension,
+                           reason="pulled_out" if kind == "slipped" else None)
+                self._release(f, f.body.mouth() + f.body.axis() * (0.5 * b.size + 1e-3), res.eye_velocity, strip_bait=False)
+            elif res.outcome in (MouthOutcome.SLIPPED, MouthOutcome.SHALLOW):
+                kind = "slipped" if res.outcome is MouthOutcome.SLIPPED else "shallow"
+                # ハリはエサから抜けて口外へ。エサは魚の口に残る
+                self._emit(kind, fish=f.name, bait=b.name, phase=mc.phase.value, contact=mc.contact_kind,
+                           gape=f.suction.gape(), peak_tension=mc.peak_tension, reason=mc.slip_reason)
+                strip = mc.phase is not HookPhase.EMBEDDED
+                self._release(f, res.eye_world, res.eye_velocity, strip_bait=strip)
+
+        # 6) 積分
+        alpha_rod = self.rod.angular_acceleration(-f_main)
+        self.rod.integrate(self._guard(alpha_rod, lim_al), h)
+
+        acc_f, alpha_f = fl.compute([(fl.total_length, f_main), (0.0, f_float_bottom)])
+        fl.integrate(self._guard(acc_f, lim_a), self._guard(alpha_f, lim_al), h)
+
+        acc_s = self.sinker.acceleration(f_sinker, u_sinker, h)
+        self.sinker.integrate(self._guard(acc_s, lim_a), h)
+
+        for b in self.baits:
+            if b.state in (BaitState.FREE, BaitState.DETACHED):
+                u = u_bait.get(b.name)
+                if u is None:
+                    u = self.water_velocity(b.pos)
+                # 吸い込み流の中では物質微分の対流項が大きいので勾配を評価する
+                grad = self.velocity_gradient(b.pos) if any(f.suction.flow_speed() != 0.0 for f in self.fish) else None
+                acc_b = b.acceleration(f_bait[b.name], u, h, grad)
+                b.integrate(self._guard(acc_b, lim_a), h)
+
+        for f in self.fish:
+            cmd = commands[f.name]
+            acc, alpha = f.body.compute(cmd.v_des, cmd.psi_des, fish_ext[f.name])
+            f.body.integrate(self._guard(acc, lim_a), self._guard(alpha, lim_al), h)
+
+        for b in self.baits:
+            if b.state in (BaitState.HOOKED, BaitState.FOUL):
+                b.pos, b.vel = (x.copy() for x in self._attached_point(b))
+
+        # 7) 口裂の通過（取り込み判定、文書 §3.5）
+        for f in self.fish:
+            if f.held is not None or f.hooked:
+                continue
+            sucking = f.suction.flow_speed() > 0.0  # 取り込みは吸い込み流があるときだけ
+            g, w = f.suction.gape(), f.suction.mouth_width()
+            for b in self.baits:
+                if b.state is not BaitState.FREE:
+                    continue
+                s1, s2 = f.body.to_mouth_frame(b.pos)
+                key = (f.name, b.name)
+                s1_prev = self._s1_prev.get(key, s1)
+                self._s1_prev[key] = s1
+                if not (s1_prev > 0.0 >= s1) or not sucking:
+                    continue
+                d = b.size
+                a_eff = 0.5 * g - 0.5 * d
+                if a_eff > 0.0 and abs(s2) < a_eff and (0.5 * w - 0.5 * d) > 0.0:
+                    b.state = BaitState.IN_MOUTH
+                    b.holder = f
+                    f.held = b
+                    f.mouth_state = self.mouth_model.capture(b, s2, f.rng if hasattr(f, "rng") else self.rng)
+                    f.mouth_state.depth = max(-s1, f.mouth_state.depth)
+                    rel = b.vel - f.body.point_velocity(f.body.mouth())
+                    f.mouth_state.depth_rate = max(0.0, -float(rel @ f.body.axis()))
+                    self._emit("capture", fish=f.name, bait=b.name, gape=g)
+                    break
+                if abs(s2) < 0.5 * g + 0.5 * d:
+                    # 口唇に当たって入れない（吸い込み損ね）: 口裂面の外へ押し戻す
+                    e1 = f.body.axis()
+                    b.pos = b.pos + (1e-5 - s1) * e1
+                    vm = f.body.point_velocity(f.body.mouth())
+                    vn = float((b.vel - vm) @ e1)
+                    if vn < 0.0:
+                        b.vel = b.vel - vn * e1
+                    self._s1_prev[key] = 1e-5
+                    self._emit("lip_block", fish=f.name, bait=b.name, gape=g)
+
+        # 8) エサの溶解
+        for b in self.baits:
+            if b.state is BaitState.FREE and b.dissolve(h):
+                self._emit("bait_dropped", bait=b.name)
+
+        # 9) 糸切れ
+        for tether in (self.main_line, self.lower_line):
+            if tether.check_break():
+                self.result = self.result or "line_break"
+                self._emit("line_break", line=tether.name)
+        for b in self.baits:
+            if self.harisu[b.name].check_break():
+                self._emit("tippet_break", bait=b.name, state=b.state.value)
+                if b.state in (BaitState.HOOKED, BaitState.FOUL, BaitState.IN_MOUTH):
+                    self.result = "tippet_break" if b.state is not BaitState.IN_MOUTH else (self.result or "tippet_break")
+                if b.holder is not None:
+                    b.holder.held = None
+                    b.holder.mouth_state = None
+                b.state = BaitState.DETACHED
+
+        # 10) スレ掛かり（簡略）: 口外のハリが張力で魚体を通過し、張力が破断力を超えた
+        for b in self.baits:
+            if b.state is not BaitState.FREE:
+                continue
+            t_h = self.harisu[b.name].tension
+            if t_h < p.tissue.f_rupture_inf:
+                continue
+            for f in self.fish:
+                if f.hooked or not f.body.contains(b.pos):
+                    continue
+                if math.hypot(*(b.pos - f.body.mouth())) < p.suction.gape_max:
+                    continue
+                v_rel = math.hypot(*(b.vel - f.body.point_velocity(b.pos)))
+                if t_h >= rupture_force(v_rel, p.tissue.f_rupture_0, p.tissue.f_rupture_inf, p.tissue.v_sat):
+                    b.state = BaitState.FOUL
+                    b.holder = f
+                    f.hooked = True
+                    self._attach_to_fish(b, f, b.pos)
+                    self.result = self.result or "foul"
+                    self._emit("foul", fish=f.name, bait=b.name)
+                    break
+
+        # 11) 発散検出
+        if not (np.all(np.isfinite(fl.pos)) and np.all(np.isfinite(self.sinker.pos))):
+            raise FloatingPointError("物理状態が発散しました（ウキまたはオモリ）")
+
+    # ------------------------------------------------------------------
+    def snapshot(self) -> Snapshot:
+        fl = self.float
+        baits = []
+        for b in self.baits:
+            mc = b.holder.mouth_state if (b.state is BaitState.IN_MOUTH and b.holder) else None
+            baits.append(BaitSnapshot(
+                b.name, tuple(b.pos), b.state.value, b.bait_diameter if b.has_bait else 0.0,
+                self.harisu[b.name].tension,
+                mc.phase.value if mc else None, mc.depth if mc else None,
+                mc.contact_kind if mc else None, (mc.z if mc and mc.phase is HookPhase.CUTTING else (mc.delta if mc else None)),
+            ))
+        fish = [
+            FishSnapshot(f.name, tuple(f.body.pos), f.body.psi, tuple(f.body.mouth()), f.state_name,
+                         f.suction.gape(), f.suction.flow_speed(), f.suction.phase.value,
+                         f.held.name if f.held else None)
+            for f in self.fish
+        ]
+        return Snapshot(
+            t=self.t, rod_tip=tuple(self.rod.tip()), rod_hinge=tuple(self.rod.hinge()),
+            rod_pivot=tuple(self.rod.pivot), rod_bend=self.rod.bend,
+            float_top=tuple(fl.top_point()), float_bottom=tuple(fl.bottom_point()), float_angle=fl.phi,
+            float_exposure_marks=fl.exposure_marks(), sinker=tuple(self.sinker.pos),
+            main_line_tension=self.main_line.tension, lower_line_tension=self.lower_line.tension,
+            baits=baits, fish=fish, result=self.result,
+        )

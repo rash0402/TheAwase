@@ -1,0 +1,219 @@
+"""ウキ: 鉛直面内の 2D 剛体（並進 2 自由度 + 回転 1 自由度）。
+
+ウキを軸方向に細かいスライス（円柱近似）に分け、各スライスについて
+    浮力   ρ g V_i f_i           （f_i: スライスの水没率、傾きを含めて厳密に線形クリップ）
+    抗力   法線: ½ρ C_d(Re) (2 r_i Δs f_i) |v_n| v_n   （円柱直交流の経験式）
+           軸方向: ½ρ C_f(Re_L) (2π r_i Δs f_i) |v_a| v_a  （層流平板摩擦）
+           肩（半径変化部）の形状抗力 ½ρ C_end π|Δ(r²)| |v_a| v_a
+    付加質量 法線: C_a ρ π r_i² Δs f_i、軸方向: 排水質量 × 比率
+を積算し、重心まわりの力とトルクを求める。浮心はスライスごとの水没部の中心に置くので、
+メタセントリックな復元モーメントは形状から自然に出る（別途の「メタセンタ高さ」定数は不要）。
+
+喫水線では表面張力（接触角 θc による鉛直成分 γ·2πr·cosθc）と接触線摩擦を加える。
+
+角度 φ は鉛直上向きからの反時計回り。ウキ軸の単位ベクトル e = (−sinφ, cosφ)。
+弧長 s はウキ下端（足の先）から上向きに測る。
+付加質量の並進–回転連成項は省略している（φ が小さい通常姿勢では小さい）。
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from theawase.core import fluid
+from theawase.core.params import EnvParams, FloatParams
+
+
+class FloatBody:
+    def __init__(self, p: FloatParams, env: EnvParams):
+        self.p = p
+        self.env = env
+        s0, s1, r, seg_idx = [], [], [], []
+        s = 0.0
+        top_start = None
+        for k, seg in enumerate(p.segments):
+            n = max(1, int(math.ceil(seg.length / p.slice_length - 1e-9)))
+            ds = seg.length / n
+            if seg.name == p.top_segment:
+                top_start = s
+            for j in range(n):
+                a = s + j * ds
+                b = a + ds
+                mid = 0.5 * (a + b)
+                frac = (mid - s) / seg.length
+                s0.append(a)
+                s1.append(b)
+                r.append(seg.r_bottom + (seg.r_top - seg.r_bottom) * frac)
+                seg_idx.append(k)
+            s += seg.length
+        if top_start is None:
+            raise ValueError(f"top_segment '{p.top_segment}' がウキの部位にありません")
+        self.total_length = s
+        self.top_start = top_start
+        self.top_length = self.total_length - top_start
+        self.s0 = np.array(s0)
+        self.s1 = np.array(s1)
+        self.ds = self.s1 - self.s0
+        self.s_mid = 0.5 * (self.s0 + self.s1)
+        self.r = np.array(r)
+        self.vol = math.pi * self.r**2 * self.ds
+        dens = np.array([p.segments[k].density for k in seg_idx])
+        m_i = dens * self.vol
+        self.mass = float(m_i.sum())
+        self.s_com = float((m_i * self.s_mid).sum() / self.mass)
+        self.inertia = float((m_i * ((self.s_mid - self.s_com) ** 2 + self.ds**2 / 12.0)).sum())
+        self.total_volume = float(self.vol.sum())
+        # 肩（半径変化部）の面積: スライス下面で直前スライスとの r² 差、最上面は r²
+        r2 = self.r**2
+        prev = np.concatenate(([0.0], r2[:-1]))
+        self.end_area_low = math.pi * np.abs(r2 - prev)
+        self.end_area_top = math.pi * r2[-1]
+        # 状態
+        self.pos = np.zeros(2)  # 重心位置
+        self.vel = np.zeros(2)
+        self.phi = 0.0
+        self.omega = 0.0
+        # 直近の診断量
+        self.buoyancy = 0.0
+        self.submerged_volume = 0.0
+
+    # -- 幾何 -------------------------------------------------------------------
+    def axis(self) -> np.ndarray:
+        return np.array([-math.sin(self.phi), math.cos(self.phi)])
+
+    def point(self, s: float) -> np.ndarray:
+        return self.pos + (s - self.s_com) * self.axis()
+
+    def point_velocity(self, s: float) -> np.ndarray:
+        r = (s - self.s_com) * self.axis()
+        return self.vel + self.omega * np.array([-r[1], r[0]])
+
+    def top_point(self) -> np.ndarray:
+        return self.point(self.total_length)
+
+    def bottom_point(self) -> np.ndarray:
+        return self.point(0.0)
+
+    def place_upright(self, tip_y: float, x: float = 0.0) -> None:
+        """直立させ、トップ先端の高さを tip_y にする。"""
+        self.phi = 0.0
+        self.omega = 0.0
+        self.vel[:] = 0.0
+        self.pos[:] = (x, tip_y - (self.total_length - self.s_com))
+
+    def waterline_s(self) -> float:
+        """喫水線の弧長位置（ウキ軸上で y=0 となる s）。"""
+        c = math.cos(self.phi)
+        if abs(c) < 1e-9:
+            return float("nan")
+        return self.s_com - self.pos[1] / c
+
+    def exposure_length(self) -> float:
+        """トップの水面上に出ている長さ [m]。"""
+        s_wl = self.waterline_s()
+        if not math.isfinite(s_wl):
+            return 0.0
+        return float(np.clip(self.total_length - s_wl, 0.0, self.top_length))
+
+    def exposure_marks(self) -> float:
+        return self.exposure_length() / self.p.mark_spacing
+
+    # -- 力 ---------------------------------------------------------------------
+    def compute(self, point_forces: list[tuple[float, np.ndarray]]) -> tuple[np.ndarray, float]:
+        """重心加速度と角加速度を返す。point_forces は (弧長 s, 力ベクトル) の並び。"""
+        env, p = self.env, self.p
+        rho, g, nu = env.rho_w, env.g, env.nu_w
+        e = self.axis()
+        n_vec = np.array([e[1], -e[0]])  # e を時計回りに 90° 回したもの
+        # スライス両端の y 座標
+        cy = self.pos[1]
+        y0 = cy + (self.s0 - self.s_com) * e[1]
+        y1 = cy + (self.s1 - self.s_com) * e[1]
+        ylo = np.minimum(y0, y1)
+        yhi = np.maximum(y0, y1)
+        span = yhi - ylo
+        with np.errstate(divide="ignore", invalid="ignore"):
+            f = np.where(span > 1e-12, (0.0 - ylo) / span, (ylo < 0.0).astype(float))
+        f = np.clip(f, 0.0, 1.0)
+        # 浮心（水没部の中心）の弧長: 下側の端から f/2
+        low_is_s0 = y0 <= y1
+        s_c = np.where(low_is_s0, self.s0 + 0.5 * f * self.ds, self.s1 - 0.5 * f * self.ds)
+        rel = (s_c - self.s_com)[:, None] * e[None, :]  # 重心からの位置 (N,2)
+
+        force = np.array([0.0, -self.mass * g])
+        torque = 0.0
+
+        # 浮力
+        fb = rho * g * self.vol * f
+        self.buoyancy = float(fb.sum())
+        self.submerged_volume = float((self.vol * f).sum())
+        force[1] += self.buoyancy
+        torque += float((rel[:, 0] * fb).sum())  # r × (0, Fb)
+
+        # 抗力（スライス速度 = 重心速度 + ω × r）
+        sub = f > 0.0
+        if np.any(sub):
+            v = self.vel[None, :] + self.omega * np.stack((-rel[:, 1], rel[:, 0]), axis=1)
+            va = v @ e
+            vn = v @ n_vec
+            # 法線（円柱直交流）
+            re_n = np.abs(vn) * 2.0 * self.r / nu
+            cd = fluid.cylinder_cd(re_n)
+            fn = -0.5 * rho * cd * (2.0 * self.r * self.ds * f) * np.abs(vn) * vn
+            # 軸方向: 摩擦 + 肩の形状抗力
+            l_sub = max(float((self.ds * f).sum()), 1e-3)
+            cf = fluid.flat_plate_cf(np.abs(va) * l_sub / nu)
+            fa = -0.5 * rho * cf * (2.0 * math.pi * self.r * self.ds * f) * np.abs(va) * va
+            fa += -0.5 * rho * p.end_drag_coeff * self.end_area_low * (f > 0.5) * np.abs(va) * va
+            fvec = fn[:, None] * n_vec[None, :] + fa[:, None] * e[None, :]
+            fvec = np.where(sub[:, None], fvec, 0.0)
+            force += fvec.sum(axis=0)
+            torque += float((rel[:, 0] * fvec[:, 1] - rel[:, 1] * fvec[:, 0]).sum())
+            # 最上端の面（トップ先端が水没した場合のみ）
+            if f[-1] >= 1.0:
+                fe = -0.5 * rho * p.end_drag_coeff * self.end_area_top * abs(va[-1]) * va[-1]
+                force += fe * e
+                torque += float(rel[-1, 0] * fe * e[1] - rel[-1, 1] * fe * e[0])
+
+        # 喫水線: 表面張力と接触線摩擦
+        s_wl = self.waterline_s()
+        if math.isfinite(s_wl) and 0.0 < s_wl < self.total_length:
+            idx = int(np.searchsorted(self.s1, s_wl))
+            idx = min(idx, len(self.r) - 1)
+            perim = 2.0 * math.pi * self.r[idx]
+            v_wl = self.point_velocity(s_wl)
+            f_wl = np.array([0.0, -env.surface_tension * perim * math.cos(p.contact_angle)])
+            f_wl += -p.contact_line_friction * perim * float(v_wl @ e) * e
+            force += f_wl
+            r_wl = (s_wl - self.s_com) * e
+            torque += float(r_wl[0] * f_wl[1] - r_wl[1] * f_wl[0])
+
+        # 外力（糸）
+        for s, fv in point_forces:
+            force += fv
+            r_p = (s - self.s_com) * e
+            torque += float(r_p[0] * fv[1] - r_p[1] * fv[0])
+
+        # 付加質量・付加慣性
+        m_n = self.mass + float((p.added_mass_coeff_normal * rho * math.pi * self.r**2 * self.ds * f).sum())
+        m_a = self.mass + p.added_mass_ratio_axial * rho * self.submerged_volume
+        i_eff = self.inertia + float(
+            (p.added_mass_coeff_normal * rho * math.pi * self.r**2 * self.ds * f * (self.s_mid - self.s_com) ** 2).sum()
+        )
+        acc = (force @ e) / m_a * e + (force @ n_vec) / m_n * n_vec
+        alpha = torque / i_eff
+        self._m_axial = m_a
+        return acc, alpha
+
+    def integrate(self, acc: np.ndarray, alpha: float, dt: float) -> None:
+        self.vel += acc * dt
+        self.pos += self.vel * dt
+        self.omega += alpha * dt
+        self.phi += self.omega * dt
+        self.phi = math.atan2(math.sin(self.phi), math.cos(self.phi))
+
+    @property
+    def axial_mass(self) -> float:
+        return getattr(self, "_m_axial", self.mass)

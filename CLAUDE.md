@@ -4,90 +4,60 @@
 
 ## プロジェクト概要
 
-**TheAwase** は「アワセの瞬間」のみに特化した、微分方程式ベースの物理駆動型ヘラブナ釣りシミュレータ。Python/Pygame デスクトップアプリケーション（macOS Apple Silicon向け）。コアメカニクスは乱数ではなく物理法則で記述（パーティクルの拡散のみ確率的）。
+**TheAwase** は「アワセの瞬間」のみに特化した、物理駆動型ヘラブナ釣りシミュレータ。
+v0.2.0 で旧 Pygame 版を破棄し、描画から分離した**物理コア**（`src/theawase/core/`）をゼロから作り直した。
+描画・ゲーム画面は未実装（次の段階。pygame-ce を想定）。
 
-設計資料: `docs/GDD.md`（ゲームデザイン）、`docs/project_spec_maseter.md`（物理仕様）。
+- フッキング成否は物理量だけで決める（魚の内部タイマーや判定時間窓を書き込まない）。
+- ウキへの伝達はハリス張力の経路だけ（直結係数を作らない）。
+- 確率的な要素は行動層（吸い込みの時刻・保持時間・ハリのロール角など）に限り、乱数はシードから生成。
+
+設計資料: 数理モデル文書 `hooking_model.md` v0.1（プロジェクト共有フォルダ `model/`）、
+そのパラメータ `params/hooking_params_v0.1.json`。旧版資料は `docs/legacy/`（GDD・アタリ分類など）。
 
 ## ビルド・実行
 
 ```bash
-# 仮想環境（~/local/venv を使用）
-source ~/local/venv/bin/activate.fish   # fish shell
-# or: source ~/local/venv/bin/activate  # bash/zsh
-
-# 初回: editableモードでインストール
 pip install -e ".[dev]"
-
-# シミュレータ実行
-theawase                    # エントリーポイント経由
-python -m theawase.main     # 直接実行
-
-# テスト実行
-pytest
-
-# ヘルパースクリプト経由（fish shell専用）
-./scripts/run.sh
+pytest                      # 全テスト（約 1 分）
+pytest -m "not slow"        # フルシステムのアワセ試行を除く
+theawase-sim --seconds 30   # ヘッドレス実行
 ```
 
-依存: `pygame>=2.5.0`, `numpy>=1.24.0`。開発用: `pytest>=7.0.0`。Python `>=3.10`。
+依存: `numpy>=1.24`, `pyyaml>=6.0`。開発用: `pytest>=7.0`。Python `>=3.10`。
 
 ## アーキテクチャ
 
-### 物理カップリングチェーン
-
-`main.py` のメインループは、物理的因果関係に従った順序でモデルを更新する:
-
-```
-TrackpadInput → RodModel → LineModel → FloatModel ← FishAI ← BaitModel
-  (手元位置)     (竿先位置)  (張力)      (ウキ位置)   (吸込力)   (パーティクル)
-```
-
-1. **TrackpadInput** (`input/trackpad.py`): 絶対座標マッピング。マウス/トラックパッド位置をワールド空間の手元位置に直結（30cm×30cm）。
-2. **RodModel** (`physics/rod.py`): バネ・マス・ダンパ系（2質点）。手元が竿先を `K_rod`, `C_rod` で駆動。積分は `physics/integrator.py` の Verlet（`verlet_integrate` / `verlet_integrate_symplectic`）を rod・float・bait で共通使用。
-3. **LineModel** (`physics/line.py`): 不感帯付きバネ。スラック長以下では張力ゼロ、張力上限 5 N。張力は常時 100% 伝達（水切り機能は削除済み）。
-4. **FloatModel** (`physics/float_model.py`): 円柱近似の排水体積から浮力計算（`ρgV`）、二次抵抗。y=0が水面、y<0が水中。
-5. **BaitModel** (`physics/bait.py`): 可変質量系。ブラウン運動する匂いパーティクル（最大100個）を放出。質量は時間経過と速度で減衰。
-6. **FishAI** (`entities/fish.py`): 4状態FSM: `IDLE → APPROACH → ATTACK → COOLDOWN`。ATTACK中にガウス分布の吸い込み力場を生成。遷移はパーティクル密度と空腹度/警戒心に依存。
-
-### 描画: デュアルビューシステム
-
-- **左半分（マクロビュー）**: ウキのフォトリアル拡大表示。プレイヤー向け。
-- **右半分（デバッグビュー）**: 物理状態の全体可視化 — 竿、糸、ウキ、エサ、魚、パーティクル、ステート情報。
-
-座標系: ワールド座標（メートル）→ スクリーン座標は各ビューの `_world_to_screen()` で変換（マクロビュー 2000 px/m、デバッグビュー 500 px/m、Y軸反転。`config.MACRO_VIEW_SCALE` / `DEBUG_VIEW_SCALE`）。
-
-### アワセ判定
-
-`main.py` の `check_awase()`: 上方向速度の閾値超過（`config.AWASE_THRESHOLD`）→ 魚の状態判定（ATTACK=HIT、APPROACH=EARLY、それ以外=MISS）。
-
-## GUI/Visualization Debugging
-
-- When fixing GUI/visualization issues, NEVER claim the fix is working until the user has confirmed with a screenshot. Do not say '完璧です' or 'fixed!' prematurely. Always say 'Please verify this visually and send a screenshot if it looks wrong.'
-- When asked to fix a visual or physical bug, always investigate BOTH the rendering layer AND the simulation/physics layer. Removing something from the GUI does not remove it from the simulation. Verify both sides before declaring done.
-- When the user asks to fix a specific visual element (e.g., 'remove dark gray walls'), ask for clarification about what should REMAIN before making changes. Distinguish between: borders/walls, background masks, obstacles, and overlays.
-
-## General Rules
-
-- Always use the correct directory name. Check existing directory names with `ls` before referencing paths. Never assume directory names from memory — verify first.
+- `world.World` が全要素を保持し、`step()` で 1 刻み（既定 1 ms）進める。全要素の力を先に計算し、
+  半陰的オイラー法で同時に積分する。最も硬い糸の ω·dt が閾値を超えると自動でサブステップ分割。
+- 口内のハリと組織の接触は `hooking.GeometricPunctureMouth` が `dt_strike`（0.1 ms）で解く。
+- `simulator.Simulator` は描画フレームと物理刻みを分離し、手元入力をフレーム間で線形補間する。
+- 差し替え点: 行動層（`World(brain_factory=...)`）、口内・フッキング（`mouth_factory=...`）、吸い込み（`Fish(suction=...)`）。
+- `snapshot()` は描画用の読み取り専用データ。描画側は物理状態を書き換えない。
 
 ## コーディング規約
 
-- **設定の集中管理**: 物理定数・画面設定はすべて `config.py` に定義。`config.CONSTANT_NAME` で参照。
-- **座標系**: y=0 が水面。正方向が上（空中）、負方向が下（水中）。
-- **安全ガード**: 全物理モデルにNaNチェック、加速度上限、マグニチュード制限を実装（シミュレーション発散防止）。
-- **単位系**: SI単位系（メートル、キログラム、秒、ニュートン）。
-- **言語**: コード（変数名・関数名）は英語、コメント・ドキュメントは日本語。ユーザー向け文字列は日本語。
+- **パラメータの集中管理**: 物理定数はすべて `core/params.py` の dataclass に置き、`params/default.yaml` を再生成して同期する
+  （`save_params(CoreParams(), "params/default.yaml", header=...)`）。テスト `test_default_yaml_matches_code_defaults` が不一致を検出する。
+- 新しいパラメータには単位と区分（lit / derived / placeholder / standard / inherited / ext）を `P(...)` で付ける。
+- **座標系**: x 水平（釣り人から沖へ正）、y 鉛直上向き正、y=0 が水面。2D 鉛直面。
+- **単位系**: SI（m, kg, s, N, Pa）、角度は rad。
+- **安全ガード**: 加速度・角加速度の上限で発散を防ぎ、上限に当たった回数を `World.guard_trips` に記録する（0 が正常）。
+- **言語**: コード（変数名・関数名）は英語、コメント・ドキュメント・ユーザー向け文字列は日本語。
 
-## タスク管理
+## GUI/Visualization Debugging
 
-- 計画は `tasks/todo.md` に記載。技術的教訓は `tasks/lessons.md` に蓄積。
-- ロードマップは `tasks/todo.md` を正とする（ゲームサイクルは実装済み。現行は数学的ダイナミクス Phase 1〜4、プロシージャル効果音は Phase 5 以降）。
+- When fixing GUI/visualization issues, NEVER claim the fix is working until the user has confirmed with a screenshot.
+- When asked to fix a visual or physical bug, always investigate BOTH the rendering layer AND the simulation/physics layer.
+- When the user asks to fix a specific visual element, ask for clarification about what should REMAIN before making changes.
+
+## General Rules
+
+- Always use the correct directory name. Check existing directory names with `ls` before referencing paths.
 
 ## ワークフロールール
 
 - 自明でないタスク（3ステップ以上、アーキテクチャ決定）ではプランモードに入ること。
 - 問題発生時は停止して直ちに再計画。無理に進めない。
-- ユーザーからの修正時は `tasks/lessons.md` をパターンで更新すること。
 - 動作を証明せずにタスクを完了にしない（テスト実行、ログ確認）。
-- 自明でない変更は「もっとエレガントな方法はないか？」と問う。ただし単純な修正にはオーバーエンジニアリングしない。
-- バグ報告は自律的に調査・修正。手取り足取りの指示を求めない。
+- バグ報告は自律的に調査・修正。

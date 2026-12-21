@@ -1,0 +1,473 @@
+"""物理コアの全パラメータ（SI 単位: m, kg, s, N, Pa、角度は rad）。
+
+グループとキーの名前は数理モデル文書 `hooking_model.md` §10 / `hooking_params.json` と
+一対一に対応させ、文書にない項目（ウキ形状・仕掛け寸法・行動層など）は同じグループの
+拡張キーとして追加している。
+
+ファイルからの読み込み（YAML / JSON のどちらも可）:
+
+    params = load_params("params/default.yaml")
+
+値は次のどちらの書き方でもよい。
+
+    U_max: 1.0                                   # 値だけ
+    U_max: {value: 1.0, unit: "m/s", status: placeholder, source: "..."}   # 文書JSONと同じ形
+
+後者で unit を書いた場合は読み込み時に単位を検査する。書かなかった項目は既定値のまま。
+未知のキーはタイプミスとみなしてエラーにする（先頭が "_" のキーは注記として無視）。
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import types
+import typing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+
+def P(default: Any = dataclasses.MISSING, unit: str = "-", *, factory: Any = dataclasses.MISSING, status: str = ""):
+    """単位・区分つきのパラメータ定義。status は lit / derived / placeholder / standard / ext。"""
+    md = {"unit": unit, "status": status}
+    if factory is not dataclasses.MISSING:
+        return field(default_factory=factory, metadata=md)
+    return field(default=default, metadata=md)
+
+
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class EnvParams:
+    rho_w: float = P(998.0, "kg/m^3", status="standard")  # 20℃の淡水
+    nu_w: float = P(1.0e-6, "m^2/s", status="standard")
+    g: float = P(9.81, "m/s^2", status="standard")
+    surface_tension: float = P(0.072, "N/m", status="standard")  # 拡張: ウキ喫水線
+
+
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class FishParams:
+    """魚体（文書 §4.1: 鉛直面内の剛体、中性浮力）。"""
+
+    length: float = P(0.35, "m", status="placeholder")
+    mass: float = P(0.8, "kg", status="placeholder")
+    added_mass_coeff: float = P(0.2, "-", status="placeholder")
+    frontal_area: float = P(0.004, "m^2", status="placeholder")
+    drag_coeff: float = P(0.1, "-", status="placeholder")
+    thrust_max: float = P(2.0, "N", status="placeholder")
+    yaw_inertia: float = P(4.0e-3, "kg m^2", status="placeholder")
+    # --- 拡張 ---
+    yaw_damping: float = P(0.01, "N m s", status="placeholder")  # c_ψ（文書 §4.1 の式中、JSON 未定義）
+    torque_max: float = P(0.05, "N m", status="placeholder")
+    body_depth: float = P(0.12, "m", status="placeholder")  # 体高（魚体楕円・周囲流）
+    body_width: float = P(0.04, "m", status="placeholder")  # 体幅（周囲流の等価球）
+    mouth_offset: float = P(0.175, "m", status="placeholder")  # ℓ_m: 重心→口裂中心（突出なし）
+    velocity_gain: float = P(8.0, "1/s", status="ext")  # 目標速度への追従ゲイン（行動層→推力）
+    heading_kp: float = P(60.0, "1/s^2", status="ext")
+    heading_kd: float = P(14.0, "1/s", status="ext")
+    count: int = P(1, "-", status="ext")  # 魚の数
+    home_offset: tuple[float, float] = P((0.5, -0.15), "m", status="ext")  # 下バリのエサから見た待機位置
+
+
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class SuctionParams:
+    """吸引摂餌（文書 §3）。"""
+
+    gape_rest: float = P(0.005, "m", status="derived")
+    gape_max: float = P(0.015, "m", status="derived")
+    t_peak_gape: float = P(0.034, "s", status="lit")
+    flow_peak_ratio: float = P(1.75, "-", status="lit")
+    U_max: float = P(1.0, "m/s", status="placeholder")
+    alpha_gape: float = P(2.0, "-", status="lit")
+    alpha_flow: float = P(2.0, "-", status="lit")
+    kappa: float = P(2.8, "-", status="derived")
+    xi_max: float = P(2.0, "-", status="derived")
+    angular_exponent: float = P(2.0, "-", status="placeholder")
+    duration: float = P(0.12, "s", status="placeholder")
+    cavity_length: float = P(0.03, "m", status="placeholder")
+    cavity_radius: float = P(0.008, "m", status="placeholder")
+    protrusion_max: float = P(0.006, "m", status="placeholder")
+    # --- 拡張 ---
+    mouth_width: float | None = P(None, "m", status="ext")  # W_m（None なら gape_max、文書 §3.2）
+    close_time: float = P(0.03, "s", status="placeholder")  # 吸い込み終了→保持開口 G_h まで閉じる時間
+    window_start: float = P(1.5, "-", status="ext")  # 窓関数 S(ξ) を下げ始める ξ（文書 §3.3 の例）
+    cavity_wall_damping: float = P(0.05, "N s/m", status="placeholder")  # 閉口保持中に口腔壁・咽頭がエサを保持する粘性抵抗
+
+
+@dataclass(frozen=True)
+class HoldParams:
+    """保持と吐き出し判断（文書 §4.2）。"""
+
+    gape_hold: float = P(0.004, "m", status="derived")
+    T_hold_median: float = P(0.5, "s", status="placeholder")
+    T_hold_logsigma: float = P(0.5, "-", status="placeholder")
+    tension_detect: float = P(0.02, "N", status="placeholder")
+    reaction_latency: float = P(0.10, "s", status="placeholder")
+    lambda_0: float = P(0.0, "1/s", status="placeholder")
+    beta_T: float = P(50.0, "1/(N s)", status="placeholder")
+
+
+@dataclass(frozen=True)
+class ExpelParams:
+    U_exp: float = P(0.5, "m/s", status="placeholder")
+    duration: float = P(0.05, "s", status="placeholder")
+
+
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class BaitParams:
+    diameter: float = P(0.008, "m", status="placeholder")
+    density: float = P(1150.0, "kg/m^3", status="placeholder")
+    drag_coeff: float = P(0.47, "-", status="standard")  # 参考値（実装は Re 依存の Clift–Gauvin 式）
+    added_mass_coeff: float = P(0.5, "-", status="lit")
+    dissolve_rate: float = P(0.01, "1/s", status="placeholder")  # 体積の減衰率 k_m
+    # --- 拡張 ---
+    use_re_dependent_drag: bool = P(True, "-", status="ext")  # False なら drag_coeff 一定
+    dissolve_flow_ref: float = P(0.05, "m/s", status="placeholder")  # 相対流速による溶解促進の基準速度
+    min_diameter: float = P(0.0015, "m", status="placeholder")  # これ未満でエサ落ち
+    hook_hold_force: float = P(0.05, "N", status="placeholder")  # ハリがエサから抜ける張力
+    on_upper: bool = P(True, "-", status="ext")
+    on_lower: bool = P(True, "-", status="ext")
+
+
+@dataclass(frozen=True)
+class HookParams:
+    mass: float = P(3.0e-5, "kg", status="placeholder")
+    shank_length: float = P(0.008, "m", status="placeholder")
+    gap: float = P(0.004, "m", status="placeholder")
+    wire_diameter: float = P(0.0005, "m", status="placeholder")
+    point_angle: float = P(0.0, "rad", status="placeholder")
+    seat_depth: float = P(0.002, "m", status="placeholder")
+    barbless: bool = P(True, "-", status="placeholder")
+    # 文書 v0.1 は 0.3。0.3 では最適タイミングでも口掛かり率が約 2 割のため 0.5 に変更（2026-12-19、要同定）
+    mu_point: float = P(0.5, "-", status="placeholder")
+    # --- 拡張 ---
+    point_length: float = P(0.002, "m", status="placeholder")  # ℓ_pt（文書 §5.1 の式中、JSON 未定義）
+    density: float = P(7850.0, "kg/m^3", status="standard")
+
+
+@dataclass(frozen=True)
+class TissueParams:
+    """口唇組織の穿刺（文書 §7、Mahvash & Dupont 2010 の形を借用）。"""
+
+    f_rupture_0: float = P(0.8, "N", status="placeholder")
+    f_rupture_inf: float = P(0.4, "N", status="placeholder")
+    v_sat: float = P(0.05, "m/s", status="lit")
+    tau_s: float = P(0.5, "s", status="lit")
+    k_static_1: float = P(26.0, "N/m", status="lit")
+    k_static_2: float = P(1.0e4, "N/m^2", status="lit")
+    k_dynamic: float = P(46.0, "N/m", status="lit")
+    cutting_force: float = P(0.2, "N", status="placeholder")
+    friction_per_depth: float = P(50.0, "N/m", status="placeholder")
+    # --- 拡張 ---
+    shallow_timeout: float = P(0.1, "s", status="placeholder")  # τ_out（文書 §7.6）
+    lip_radius: float = P(0.002, "m", status="placeholder")  # 口唇の縁の曲率半径（接触点の法線を決める）
+
+
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class LineParams:
+    E: float = P(2.5e9, "Pa", status="placeholder")
+    main_diameter: float = P(1.65e-4, "m", status="placeholder")
+    tippet_diameter: float = P(1.17e-4, "m", status="placeholder")
+    tippet_length: float = P(0.45, "m", status="inherited")  # 下バリス
+    tippet_break: float = P(6.0, "N", status="placeholder")
+    damping_ratio: float = P(0.05, "-", status="placeholder")
+    normal_drag_coeff: float = P(1.2, "-", status="standard")
+    sinker_mass: float | None = P(None, "kg", status="placeholder")  # None ならトップ露出から自動計算
+    # --- 拡張 ---
+    tippet_upper_length: float = P(0.35, "m", status="ext")  # 上バリス（2本バリ）
+    main_break: float = P(19.6, "N", status="placeholder")
+    air_length: float = P(3.30, "m", status="ext")  # 竿先〜ウキトップの自然長
+    float_to_sinker: float = P(0.80, "m", status="ext")  # ウキ足〜オモリ（≒タナ）
+    initial_slack_ratio: float = P(0.97, "-", status="ext")  # 初期配置: 竿先〜トップ距離 / 自然長
+    sinker_density: float = P(11340.0, "kg/m^3", status="standard")
+    sinker_drag_shape_factor: float = P(1.5, "-", status="placeholder")
+    sinker_added_mass_coeff: float = P(0.5, "-", status="standard")
+
+
+@dataclass(frozen=True)
+class RodParams:
+    length: float = P(3.6, "m", status="placeholder")
+    tip_mass_eq: float = P(0.02, "kg", status="placeholder")
+    f1: float = P(3.0, "Hz", status="placeholder")
+    zeta: float = P(0.05, "-", status="placeholder")
+    # --- 拡張 ---
+    prbm_gamma: float = P(0.85, "-", status="lit")  # 擬似剛体モデルの特性半径係数（Howell 2001）
+    pivot: tuple[float, float] = P((0.0, 1.0), "m", status="ext")
+    angle: float = P(0.1745, "rad", status="ext")  # 初期仰角（10°）
+
+
+@dataclass(frozen=True)
+class FloatSegment:
+    """ウキの部位（下端から順）。半径は下端→上端で線形（円錐台）。"""
+
+    name: str = P("part", "-")
+    length: float = P(0.01, "m")
+    r_bottom: float = P(0.001, "m")
+    r_top: float = P(0.001, "m")
+    density: float = P(500.0, "kg/m^3")
+
+
+def _default_float_segments() -> tuple[FloatSegment, ...]:
+    # 典型的なへらウキ（パイプトップ・羽根ボディ・カーボン足）
+    return (
+        FloatSegment("foot", 0.060, 0.0006, 0.0006, 1600.0),
+        FloatSegment("body_lower", 0.030, 0.0008, 0.0032, 200.0),
+        FloatSegment("body_mid", 0.030, 0.0032, 0.0032, 200.0),
+        FloatSegment("body_upper", 0.030, 0.0032, 0.0008, 200.0),
+        FloatSegment("top", 0.120, 0.0007, 0.0007, 600.0),
+    )
+
+
+@dataclass(frozen=True)
+class FloatParams:
+    segments: tuple[FloatSegment, ...] = P(unit="-", factory=_default_float_segments, status="placeholder")
+    top_segment: str = P("top", "-")
+    mark_spacing: float = P(0.010, "m", status="placeholder")
+    slice_length: float = P(0.004, "m", status="ext")
+    exposure_marks_unbaited: float = P(7.0, "-", status="ext")  # エサ無しのトップ露出 → オモリ自動計算
+    added_mass_coeff_normal: float = P(1.0, "-", status="standard")  # 円柱
+    added_mass_ratio_axial: float = P(0.05, "-", status="placeholder")
+    end_drag_coeff: float = P(0.3, "-", status="placeholder")
+    contact_angle: float = P(1.5708, "rad", status="placeholder")  # π/2 で表面張力の鉛直成分ゼロ
+    contact_line_friction: float = P(0.5, "Pa s", status="placeholder")
+
+
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class BehaviorParams:
+    """行動層（文書 §4.2 の出力以外の振る舞い: 接近・品定め・事後動作）。"""
+
+    hunger: float = P(0.6, "-", status="ext")
+    caution: float = P(0.4, "-", status="ext")
+    scent_threshold: float = P(2.0e-4, "kg/m^3", status="placeholder")
+    approach_speed: float = P(0.08, "m/s", status="placeholder")
+    inspect_distance: float = P(0.035, "m", status="placeholder")
+    inspect_time_mean: float = P(1.5, "s", status="placeholder")
+    inspect_sway_amplitude: float = P(0.008, "m", status="placeholder")
+    inspect_sway_period: float = P(1.6, "s", status="placeholder")
+    strike_distance: float = P(0.008, "m", status="placeholder")  # 吸い込みを始める口〜エサ中心距離
+    strike_speed: float = P(0.05, "m/s", status="placeholder")
+    hold_style_weights: tuple[float, float, float] = P((0.6, 0.2, 0.2), "-", status="placeholder")  # ツン・食い上げ・消し込み
+    hold_down_speed: float = P(0.03, "m/s", status="placeholder")
+    hold_up_speed: float = P(0.04, "m/s", status="placeholder")
+    hold_dive_speed: float = P(0.15, "m/s", status="placeholder")
+    retreat_speed: float = P(0.10, "m/s", status="placeholder")
+    retreat_time: float = P(0.5, "s", status="placeholder")
+    cooldown_time: float = P(2.0, "s", status="placeholder")
+
+
+@dataclass(frozen=True)
+class ScentParams:
+    diffusivity: float = P(2.0e-4, "m^2/s", status="placeholder")
+    decay_length: float = P(0.6, "m", status="placeholder")
+
+
+@dataclass(frozen=True)
+class SimParams:
+    dt_phys: float = P(1.0e-3, "s", status="placeholder")
+    dt_strike: float = P(1.0e-4, "s", status="placeholder")
+    # --- 拡張 ---
+    max_omega_dt: float = P(1.0, "-", status="ext")  # 安定条件（最大固有角振動数×刻み）。超えると自動分割
+    max_frame_time: float = P(0.1, "s", status="ext")
+    max_acceleration: float = P(5.0e3, "m/s^2", status="ext")
+    max_angular_acceleration: float = P(5.0e4, "rad/s^2", status="ext")
+    seed: int = P(0, "-", status="ext")
+
+
+@dataclass(frozen=True)
+class CoreParams:
+    env: EnvParams = field(default_factory=EnvParams)
+    fish: FishParams = field(default_factory=FishParams)
+    suction: SuctionParams = field(default_factory=SuctionParams)
+    hold: HoldParams = field(default_factory=HoldParams)
+    expel: ExpelParams = field(default_factory=ExpelParams)
+    bait: BaitParams = field(default_factory=BaitParams)
+    hook: HookParams = field(default_factory=HookParams)
+    tissue: TissueParams = field(default_factory=TissueParams)
+    line: LineParams = field(default_factory=LineParams)
+    rod: RodParams = field(default_factory=RodParams)
+    float: FloatParams = field(default_factory=FloatParams)
+    behavior: BehaviorParams = field(default_factory=BehaviorParams)
+    scent: ScentParams = field(default_factory=ScentParams)
+    sim: SimParams = field(default_factory=SimParams)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "CoreParams":
+        return _build(cls, data, path="")
+
+    def to_dict(self) -> dict[str, Any]:
+        return _to_plain(self)
+
+    def override(self, data: Mapping[str, Any]) -> "CoreParams":
+        """現在値に data を重ねた新しいインスタンス（入れ子の部分上書き）。"""
+        return _build(type(self), data, path="", base=self)
+
+
+# ---------------------------------------------------------------------------
+# ローダ
+# ---------------------------------------------------------------------------
+def load_params(*paths: str | Path) -> CoreParams:
+    """YAML / JSON を順に重ねて読み込む（後のファイルが優先）。"""
+    params = CoreParams()
+    for path in paths:
+        params = params.override(read_param_file(path))
+    return params
+
+
+def read_param_file(path: str | Path) -> Mapping[str, Any]:
+    path = Path(path)
+    text = path.read_text(encoding="utf-8")
+    suffix = path.suffix.lower()
+    if suffix in (".yaml", ".yml"):
+        try:
+            import yaml
+        except ImportError as exc:  # pragma: no cover - 環境依存
+            raise ImportError("YAML を読むには PyYAML が必要です: pip install pyyaml") from exc
+        data = yaml.safe_load(text) or {}
+    elif suffix == ".json":
+        data = json.loads(text)
+    else:
+        raise ValueError(f"未対応の拡張子です: {path.suffix}（.yaml/.yml/.json）")
+    if not isinstance(data, Mapping):
+        raise ValueError("パラメータファイルの最上位はマッピングである必要があります")
+    return data
+
+
+def save_params(params: CoreParams, path: str | Path, with_units: bool = True, header: str = "") -> None:
+    """全項目を書き出す。with_units=True なら {value, unit, status} 形式。
+
+    YAML は 1 パラメータ 1 行のフロー形式で書き、人が編集しやすくする。
+    """
+    path = Path(path)
+    if path.suffix.lower() in (".yaml", ".yml"):
+        path.write_text(dump_yaml(params, with_units, header), encoding="utf-8")
+    else:
+        data = _to_annotated(params) if with_units else params.to_dict()
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def dump_yaml(params: CoreParams, with_units: bool = True, header: str = "") -> str:
+    import yaml
+
+    def flow(v: Any) -> str:
+        return yaml.safe_dump(v, default_flow_style=True, allow_unicode=True, width=10_000, sort_keys=False).strip().removesuffix("...").strip()
+
+    lines = [f"# {h}" if h else "#" for h in header.splitlines()] if header else []
+    for g in dataclasses.fields(params):
+        group = getattr(params, g.name)
+        lines.append("")
+        lines.append(f"{g.name}:")
+        for f in dataclasses.fields(group):
+            v = _to_plain(getattr(group, f.name))
+            if f.name == "segments":
+                lines.append(f"  {f.name}:")
+                for seg in v:
+                    lines.append(f"    - {flow(seg)}")
+                continue
+            if with_units:
+                item = {"value": v, "unit": f.metadata.get("unit", "-")}
+                if f.metadata.get("status"):
+                    item["status"] = f.metadata["status"]
+                lines.append(f"  {f.name}: {flow(item)}")
+            else:
+                lines.append(f"  {f.name}: {flow(v)}")
+    return "\n".join(lines) + "\n"
+
+
+_ANNOT_KEYS = {"value", "unit", "symbol", "status", "source", "note"}
+
+
+def _norm_unit(u: str) -> str:
+    return "".join(ch for ch in str(u) if ch not in " ·*⋅").replace("**", "^")
+
+
+def _build(cls: type, data: Any, path: str, base: Any = None) -> Any:
+    if data is None:
+        return base if base is not None else cls()
+    if not isinstance(data, Mapping):
+        raise TypeError(f"{path or '<root>'}: マッピングが必要です（{type(data).__name__}）")
+    hints = typing.get_type_hints(cls)
+    fields = {f.name: f for f in dataclasses.fields(cls)}
+    keys = [k for k in data if not str(k).startswith("_")]
+    unknown = set(keys) - set(fields)
+    if unknown:
+        raise KeyError(f"{path or '<root>'}: 未知のキー {sorted(unknown)}（候補: {sorted(fields)}）")
+    kwargs = {}
+    for k in keys:
+        f = fields[k]
+        sub = f"{path}.{k}".lstrip(".")
+        raw = data[k]
+        tp = hints[k]
+        if dataclasses.is_dataclass(tp):
+            kwargs[k] = _build(tp, raw, sub, base=getattr(base, k) if base is not None else None)
+            continue
+        if isinstance(raw, Mapping) and "value" in raw and set(raw) <= _ANNOT_KEYS:
+            unit = raw.get("unit")
+            expected = f.metadata.get("unit")
+            if unit is not None and expected is not None and _norm_unit(unit) != _norm_unit(expected):
+                raise ValueError(f"{sub}: 単位が違います（ファイル: {unit!r}, 期待: {expected!r}）")
+            raw = raw["value"]
+        kwargs[k] = _convert(tp, raw, sub)
+    if base is not None:
+        return dataclasses.replace(base, **kwargs)
+    return cls(**kwargs)
+
+
+def _convert(tp: Any, value: Any, path: str) -> Any:
+    origin = typing.get_origin(tp)
+    args = typing.get_args(tp)
+    if origin in (typing.Union, types.UnionType):
+        if value is None and type(None) in args:
+            return None
+        inner = [a for a in args if a is not type(None)]
+        return _convert(inner[0], value, path)
+    if dataclasses.is_dataclass(tp):
+        return _build(tp, value, path)
+    if origin is tuple:
+        if not isinstance(value, (list, tuple)):
+            raise TypeError(f"{path}: リストが必要です")
+        if len(args) == 2 and args[1] is Ellipsis:
+            return tuple(_convert(args[0], v, f"{path}[{i}]") for i, v in enumerate(value))
+        if len(args) != len(value):
+            raise ValueError(f"{path}: 要素数 {len(args)} が必要です（{len(value)}）")
+        return tuple(_convert(a, v, f"{path}[{i}]") for i, (a, v) in enumerate(zip(args, value)))
+    if tp is float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise TypeError(f"{path}: 数値が必要です（{value!r}）")
+        return float(value)
+    if tp is int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{path}: 整数が必要です（{value!r}）")
+        return value
+    if tp is bool:
+        if not isinstance(value, bool):
+            raise TypeError(f"{path}: 真偽値が必要です（{value!r}）")
+        return value
+    if tp is str:
+        return str(value)
+    return value
+
+
+def _to_plain(obj: Any) -> Any:
+    if dataclasses.is_dataclass(obj):
+        return {f.name: _to_plain(getattr(obj, f.name)) for f in dataclasses.fields(obj)}
+    if isinstance(obj, tuple):
+        return [_to_plain(v) for v in obj]
+    return obj
+
+
+def _to_annotated(obj: Any) -> Any:
+    out = {}
+    for f in dataclasses.fields(obj):
+        v = getattr(obj, f.name)
+        if dataclasses.is_dataclass(v):
+            out[f.name] = _to_annotated(v)
+        elif f.name == "segments":
+            out[f.name] = _to_plain(v)
+        else:
+            out[f.name] = {"value": _to_plain(v), "unit": f.metadata.get("unit", "-"), "status": f.metadata.get("status", "")}
+    return out

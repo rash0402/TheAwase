@@ -1,0 +1,72 @@
+"""流体の経験式・糸・竿の単体検証。"""
+
+import math
+
+import numpy as np
+import pytest
+
+from theawase.core import fluid
+from theawase.core.line import Tether
+from theawase.core.params import CoreParams, RodParams
+from theawase.core.rod import Rod
+
+
+def test_sphere_cd_limits():
+    # Stokes 域で 24/Re に漸近、Re=1e3 付近で約 0.47
+    assert fluid.sphere_cd(0.01) == pytest.approx(24 / 0.01, rel=0.01)
+    assert fluid.sphere_cd(1e3) == pytest.approx(0.47, abs=0.03)
+
+
+def test_cylinder_cd_monotone():
+    re = np.array([1.0, 10.0, 100.0, 1e4])
+    cd = fluid.cylinder_cd(re)
+    assert np.all(np.diff(cd) < 0) and cd[-1] == pytest.approx(1.0, abs=0.05)
+
+
+def test_tether_slack_and_stiffness():
+    p = CoreParams().line
+    t = Tether.make("t", p.E, p.tippet_diameter, 0.45, 0.0, 1e-3, p.tippet_break)
+    assert t.stiffness == pytest.approx(p.E * math.pi * (p.tippet_diameter / 2) ** 2 / 0.45)
+    a, b = np.zeros(2), np.array([0.0, -0.44])
+    assert np.allclose(t.force_on_a(a, np.zeros(2), b, np.zeros(2)), 0.0)  # たるみ: 張力ゼロ
+    b = np.array([0.0, -0.46])
+    f = t.force_on_a(a, np.zeros(2), b, np.zeros(2))
+    assert f[1] < 0 and t.tension == pytest.approx(t.stiffness * 0.01)
+
+
+def test_tether_breaks_above_breaking_load():
+    t = Tether("t", 1.0, 1000.0, 0.0, 5.0)
+    t.force_on_a(np.zeros(2), np.zeros(2), np.array([1.01, 0.0]), np.zeros(2))
+    assert t.check_break() and t.broken
+    assert np.allclose(t.force_on_a(np.zeros(2), np.zeros(2), np.array([2.0, 0.0]), np.zeros(2)), 0.0)
+
+
+def test_rod_free_vibration_frequency():
+    """竿先の自由振動の周期が f1 に一致する（減衰小）。"""
+    rp = RodParams(zeta=0.0)
+    rod = Rod(rp)
+    rod.beta = rod.hand_angle + 0.01
+    dt, ts, prev = 1e-4, [], rod.bend
+    t = 0.0
+    while len(ts) < 4:
+        rod.integrate(rod.angular_acceleration(np.zeros(2)), dt)
+        t += dt
+        if prev > 0 >= rod.bend:
+            ts.append(t)
+        prev = rod.bend
+    period = np.mean(np.diff(ts))
+    assert 1 / period == pytest.approx(rp.f1, rel=0.01)
+
+
+def test_rod_tip_lags_hand():
+    """手元を急に立てると、竿先は遅れて追従し、最後は手元の角度に収束する。"""
+    rod = Rod(RodParams())
+    a1 = rod.hand_angle + 0.2
+    rod.set_hand(rod.pivot, a1, np.zeros(2), 0.0)
+    dt = 1e-3
+    for _ in range(int(0.02 / dt)):
+        rod.integrate(rod.angular_acceleration(np.zeros(2)), dt)
+    assert rod.beta < a1 - 0.1  # 20 ms ではまだ遅れている
+    for _ in range(int(10.0 / dt)):
+        rod.integrate(rod.angular_acceleration(np.zeros(2)), dt)
+    assert rod.beta == pytest.approx(a1, abs=1e-3)

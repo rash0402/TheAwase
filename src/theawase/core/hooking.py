@@ -1,0 +1,434 @@
+"""口内のエサ・ハリとフッキング判定（文書 §3.5, §5, §7）。
+
+判定は物理量だけで行い、魚の内部タイマーは参照しない。4 段階:
+
+  1. 口の中にあるか（§3.5）: 口裂面の通過で口内へ。口腔は長さ L_c・半径 R_c の円管とし、
+     エサ＋ハリは管内一様流 u_in = Q/(πR_c²) と張力で深さ s 方向に動く。
+     エサ径 d_b が口の開き G より大きいと口唇に当たって出られない（張力は魚体へ伝わる）。
+  2. 口の開きとハリ姿勢の幾何（§5）: 張力がエサ保持力を超えるとハリがエサから抜け、
+     軸がハリスの口内方向 t_in にそろう（準静的整列、ロール角は保存）。ハリ先の軌道が
+     口腔壁（半径 R_c）か口裂の楕円（G/2, W_m/2）の外側に当たれば接触、内側ならすり抜け。
+     接触点でハリ先の向きと組織法線のなす角 β が tanβ > μ_p なら滑る。
+  3. 力の伝達（§6）: ハリの目はハリスの片側ばね端の質量 m_h として dt_strike の
+     サブステップで積分する。張力は竿→道糸→ウキ→オモリ→ハリスの連成から決まる。
+  4. 穿刺（§7, Mahvash & Dupont 2010 の形を借用）:
+        変形相  f_t = a1 δ + a2 δ² + f_v,  ḟ_v = k_d δ̇ − f_v/τ_s
+        破断    f_t ≥ f_r(δ̇) = f_r∞ + (f_r0 − f_r∞) e^{−δ̇/v_s}
+        切断相  f_t = f_c + c_f z
+     z ≥ δ_req で口掛かり。破断後も z < δ_req のまま T < f_c が τ_out 続けば浅掛かり（外れ）。
+     破断前に口が開いて（吐出）ハリ先が口裂の内側に入れば、すっぽ抜け。
+
+差し替え: `MouthModel` プロトコルを満たすクラスを World の hooking_factory で渡す。
+"""
+
+from __future__ import annotations
+
+import enum
+import math
+from dataclasses import dataclass, field
+from typing import Protocol
+
+import numpy as np
+
+from theawase.core import fluid
+from theawase.core.line import Tether
+from theawase.core.params import CoreParams
+from theawase.core.tackle import BaitHook
+
+
+class HookPhase(enum.Enum):
+    EMBEDDED = "embedded"  # ハリはエサの中（エサごと口腔内）
+    SLIDING = "sliding"  # ハリがエサから抜け、口内を t_in 方向へ移動中
+    DEFORM = "deform"  # ハリ先が組織に接触（破断前）
+    CUTTING = "cutting"  # 破断後、刺入中
+    SEATED = "seated"  # 口掛かり成立
+
+
+class MouthOutcome(enum.Enum):
+    NONE = "none"
+    HOOKED = "hooked"  # 口掛かり
+    SLIPPED = "slipped"  # すっぽ抜け（すり抜け・滑り・吐出で外れ）
+    SHALLOW = "shallow"  # 浅掛かり（破断後に抜けた）
+    EXPELLED = "expelled"  # エサごと口外へ（通常の吐き出し）
+
+
+@dataclass
+class MouthContents:
+    """口内のエサとハリの状態（口座標系: e1 前方, e2 背側, e3 左側）。"""
+
+    bait: BaitHook
+    depth: float  # エサ中心の深さ s = −s1 [m]
+    lateral: float  # 口裂通過時の s2 [m]
+    roll: float  # ハリのロール角 φ [rad]
+    depth_rate: float = 0.0
+    phase: HookPhase = HookPhase.EMBEDDED
+    eye: np.ndarray = field(default_factory=lambda: np.zeros(3))  # ハリの目（口座標）
+    t_in: np.ndarray = field(default_factory=lambda: np.array([1.0, 0.0, 0.0]))
+    lam_rate: float = 0.0  # ハリの t_in 方向速度（魚体に対する相対）
+    contact_kind: str | None = None  # "wall" / "lip"
+    contact_point: np.ndarray | None = None
+    n_t: np.ndarray | None = None
+    c_p: float = 1.0  # t_in・d_p（駆動の射影）
+    delta: float = 0.0
+    delta_rate: float = 0.0
+    f_v: float = 0.0
+    f_t: float = 0.0
+    z: float = 0.0
+    rupture_speed: float | None = None
+    low_tension_time: float = 0.0
+    wall_slipped: bool = False
+    u_in_prev: float | None = None
+    clamped_front: bool = False
+    peak_tension: float = 0.0
+    slip_reason: str | None = None  # through / lip_slide / opened / pulled_out
+
+
+@dataclass
+class MouthStepResult:
+    outcome: MouthOutcome
+    sinker_force: np.ndarray  # オモリに働くハリス張力（時間平均）
+    fish_forces: list  # [(作用点, 力)]（時間平均）
+    eye_world: np.ndarray
+    eye_velocity: np.ndarray
+    tension: float
+
+
+class MouthModel(Protocol):
+    def capture(self, bait: BaitHook, s2: float, rng: np.random.Generator) -> MouthContents: ...
+
+    def step(self, fish, mc: MouthContents, tether: Tether, sinker_pos: np.ndarray,
+             sinker_vel: np.ndarray, dt: float) -> MouthStepResult: ...
+
+
+def rupture_force(v: float, f0: float, finf: float, vs: float) -> float:
+    """破断力 f_r(v)。刺入速度に対して単調非増加で、v ≫ v_s で f_r∞ に飽和。"""
+    return finf + (f0 - finf) * math.exp(-max(v, 0.0) / vs)
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-15 else v
+
+
+class GeometricPunctureMouth:
+    """文書 v0.1 の 4 段階モデル。"""
+
+    def __init__(self, params: CoreParams):
+        self.p = params
+
+    # ------------------------------------------------------------------
+    def capture(self, bait: BaitHook, s2: float, rng: np.random.Generator) -> MouthContents:
+        roll = float(rng.uniform(0.0, 2.0 * math.pi))  # 文書 §5.1: φ ~ U[0, 2π)
+        return MouthContents(bait=bait, depth=max(0.5 * bait.size, 1e-4), lateral=s2, roll=roll)
+
+    # -- ハリの幾何 ---------------------------------------------------------
+    def hook_frame(self, t_in: np.ndarray, roll: float) -> tuple[np.ndarray, np.ndarray]:
+        """整列後のハリ軸 e_s = −t_in とふところ方向 e_n（ロール角 φ は背側 e2 から測る）。"""
+        e_s = -t_in
+        e2 = np.array([0.0, 1.0, 0.0])
+        u = e2 - (e2 @ e_s) * e_s
+        if np.linalg.norm(u) < 1e-6:
+            e3 = np.array([0.0, 0.0, 1.0])
+            u = e3 - (e3 @ e_s) * e_s
+        u = _unit(u)
+        v = np.cross(e_s, u)
+        e_n = math.cos(roll) * u + math.sin(roll) * v
+        return e_s, e_n
+
+    def point_offset(self, t_in: np.ndarray, roll: float) -> tuple[np.ndarray, np.ndarray]:
+        """目からハリ先への相対位置 Δ と、ハリ先の向き d_p。"""
+        hp = self.p.hook
+        e_s, e_n = self.hook_frame(t_in, roll)
+        delta = (hp.shank_length - hp.point_length) * e_s + hp.gap * e_n
+        d_p = -math.cos(hp.point_angle) * e_s - math.sin(hp.point_angle) * e_n
+        return delta, d_p
+
+    def inside_direction(self, eye: np.ndarray, t_hat_m: np.ndarray, gape: float, width: float) -> np.ndarray:
+        """口内でのハリスの向き t_in（文書 §5.2）。口裂の内側を通れなければ縁 q に巻きかかる。"""
+        a, b = 0.5 * gape, 0.5 * width
+        if t_hat_m[0] > 1e-9:
+            mu = -eye[0] / t_hat_m[0]
+            c = eye + mu * t_hat_m
+            if (c[1] / a) ** 2 + (c[2] / b) ** 2 < 1.0:
+                return _unit(t_hat_m)
+        d2, d3 = t_hat_m[1], t_hat_m[2]
+        if math.hypot(d2, d3) < 1e-9:
+            d2, d3 = 1.0, 0.0
+        s = 1.0 / math.sqrt((d2 / a) ** 2 + (d3 / b) ** 2)
+        q = np.array([0.0, s * d2, s * d3])
+        return _unit(q - eye)
+
+    def lip_threshold(self, gape: float, width: float) -> float:
+        r_tip = 0.5 * self.p.hook.wire_diameter
+        return (1.0 - r_tip / min(gape, width)) ** -2
+
+    def lip_normal(self, c: np.ndarray, gape: float, width: float) -> np.ndarray:
+        """口唇の縁（半径 r_lip の丸い縁）に当たった点での、組織へ向かう法線。
+
+        縁のすぐ外側に当たると法線は半径方向（外向き）へ傾き、縁から r_lip 以上離れた
+        口唇の内側面に当たると口の前方 e1 を向く。
+        """
+        a, b = 0.5 * gape, 0.5 * width
+        r = math.hypot(c[1], c[2])
+        if r < 1e-12:
+            return np.array([1.0, 0.0, 0.0])
+        n_ell = np.array([0.0, c[1] / a**2, c[2] / b**2])
+        n_ell = _unit(n_ell)
+        e_idx = math.sqrt(self.ellipse_index(c, gape, width))
+        edge_r = r / max(e_idx, 1e-9)  # 同じ方向の楕円上の点までの距離
+        eps = r - edge_r  # 縁からの外側への距離
+        r_lip = self.p.tissue.lip_radius
+        sin_a = min(max((r_lip - eps) / r_lip, 0.0), 1.0)
+        cos_a = math.sqrt(1.0 - sin_a * sin_a)
+        return _unit(cos_a * np.array([1.0, 0.0, 0.0]) + sin_a * n_ell)
+
+    @staticmethod
+    def ellipse_index(c: np.ndarray, gape: float, width: float) -> float:
+        return (c[1] / (0.5 * gape)) ** 2 + (c[2] / (0.5 * width)) ** 2
+
+    # ------------------------------------------------------------------
+    def step(self, fish, mc: MouthContents, tether: Tether, sinker_pos: np.ndarray,
+             sinker_vel: np.ndarray, dt: float) -> MouthStepResult:
+        if mc.phase is HookPhase.EMBEDDED:
+            return self._step_embedded(fish, mc, tether, sinker_pos, sinker_vel, dt)
+        return self._step_hook(fish, mc, tether, sinker_pos, sinker_vel, dt)
+
+    # -- 段階 1: エサごと口腔内 -------------------------------------------------
+    def _step_embedded(self, fish, mc, tether, sinker_pos, sinker_vel, dt) -> MouthStepResult:
+        p = self.p
+        body, suction = fish.body, fish.suction
+        e1, e2 = body.axis(), body.normal()
+        mouth = body.mouth()
+        v_mouth = body.point_velocity(mouth)
+        b = mc.bait
+        eye = mouth - mc.depth * e1 + mc.lateral * e2
+        eye_v = v_mouth - mc.depth_rate * e1
+        f_sinker = tether.force_on_a(sinker_pos, sinker_vel, eye, eye_v)
+        t_mag = tether.tension
+        mc.peak_tension = max(mc.peak_tension, t_mag)
+
+        # 管内一様流による深さ方向の運動（奥向き正）
+        rho = p.env.rho_w
+        u_in = suction.cavity_flow()
+        du = 0.0 if mc.u_in_prev is None else (u_in - mc.u_in_prev) / dt
+        mc.u_in_prev = u_in
+        m_eff = b.mass + b.added_mass_coeff * rho * b.volume
+        f = (1.0 + b.added_mass_coeff) * rho * b.volume * du
+        v_rel = mc.depth_rate - u_in
+        f += float(fluid.sphere_drag(np.array([v_rel, 0.0]), b.drag_radius, rho, p.env.nu_w)[0])
+        if suction.phase.value == "hold":  # 閉口保持中は口腔壁・咽頭でエサを保持（暫定）
+            f -= p.suction.cavity_wall_damping * mc.depth_rate
+        f -= t_mag  # 糸は口裂を通るので張力は常に開口部向き
+        f += (b.mass - rho * b.volume) * p.env.g * float(e1[1])  # 見かけ重量の口腔軸成分（奥向き=−e1）
+        mc.depth_rate += f / m_eff * dt
+        mc.depth += mc.depth_rate * dt
+
+        back = p.suction.cavity_length - 0.5 * b.size
+        if mc.depth > back:
+            mc.depth, mc.depth_rate = back, min(mc.depth_rate, 0.0)
+        g = suction.gape()
+        mc.clamped_front = False
+        outcome = MouthOutcome.NONE
+        if b.size > g:
+            if mc.depth < 0.5 * b.size:
+                mc.depth, mc.depth_rate = 0.5 * b.size, max(mc.depth_rate, 0.0)
+                mc.clamped_front = True
+        elif mc.depth < 0.0:
+            outcome = MouthOutcome.EXPELLED
+
+        eye = mouth - mc.depth * e1 + mc.lateral * e2
+        eye_v = v_mouth - mc.depth_rate * e1
+        result = MouthStepResult(outcome, f_sinker, [(mouth, -f_sinker)], eye, eye_v, t_mag)
+
+        # 張力がエサ保持力を超えるとハリがエサから抜ける（口唇でエサが止まっているとき）。
+        # 抜ける瞬間を dt_strike の分解能で求め、残りの時間はハリの運動として解く
+        if outcome is MouthOutcome.NONE and mc.clamped_front:
+            n_sub = max(1, int(math.ceil(dt / p.sim.dt_strike - 1e-9)))
+            h = dt / n_sub
+            for k in range(1, n_sub + 1):
+                tau = k * h
+                sp = sinker_pos + sinker_vel * tau
+                dvec = sp - (eye + eye_v * tau)
+                d = math.hypot(dvec[0], dvec[1])
+                rate = float((sinker_vel - eye_v) @ (dvec / d)) if d > 1e-12 else 0.0
+                if tether.tension_from(d, rate) > b.bait_p.hook_hold_force:
+                    mc.phase = HookPhase.SLIDING
+                    mc.eye = np.array([-mc.depth, mc.lateral, 0.0])
+                    mc.lam_rate = 0.0
+                    rest = dt - (k - 1) * h
+                    sub = self._step_hook(fish, mc, tether, sinker_pos + sinker_vel * (dt - rest), sinker_vel, rest)
+                    wa, wb = (dt - rest) / dt, rest / dt
+                    sub.sinker_force = wa * f_sinker + wb * sub.sinker_force
+                    sub.fish_forces = [(at, wb * fv) for at, fv in sub.fish_forces] + [(mouth, -wa * f_sinker)]
+                    return sub
+        return result
+
+    # -- 段階 2〜4: ハリの移動・接触・穿刺 -----------------------------------------
+    def _step_hook(self, fish, mc, tether, sinker_pos, sinker_vel, dt) -> MouthStepResult:
+        p = self.p
+        hp, tp = p.hook, p.tissue
+        body, suction = fish.body, fish.suction
+        e1, e2 = body.axis(), body.normal()
+        mouth = body.mouth()
+        v_mouth = body.point_velocity(mouth)
+        g, w = suction.gape(), suction.mouth_width()
+        m_h = hp.mass + 0.5 * p.env.rho_w * (hp.mass / hp.density)
+
+        n_sub = max(1, int(math.ceil(dt / p.sim.dt_strike - 1e-9)))
+        h = dt / n_sub
+        f_sink_acc = np.zeros(2)
+        f_fish_acc = np.zeros(2)
+        outcome = MouthOutcome.NONE
+        t_mag = 0.0
+
+        def world_of(v3: np.ndarray) -> np.ndarray:
+            return mouth + v3[0] * e1 + v3[1] * e2
+
+        def world_dir(v3: np.ndarray) -> np.ndarray:
+            return v3[0] * e1 + v3[1] * e2
+
+        # ハリスの口外方向（目→オモリ）。目が口内にある間だけ口内方向 t_in を更新する
+        eye_w = world_of(mc.eye)
+        dvec = sinker_pos - eye_w
+        t_hat = _unit(dvec)
+        t_hat_m = np.array([t_hat @ e1, t_hat @ e2, 0.0])
+        if mc.phase is HookPhase.SLIDING and mc.eye[0] < 0.0:
+            mc.t_in = self.inside_direction(mc.eye, t_hat_m, g, w)
+        delta_off, d_p = self.point_offset(mc.t_in, mc.roll)
+        tin_w = world_dir(mc.t_in)
+        # 糸は口裂の縁で折れ曲がっても摩擦なしで滑るので、t_in 方向の駆動は張力そのもの。
+        # 折れ曲がりの反力 T (t̂ − t_in) は口唇（魚体）が受ける
+        drive_proj = 1.0
+        bend = t_hat - tin_w if mc.eye[0] < 0.0 else np.zeros(2)
+        f_bend_acc = np.zeros(2)
+
+        i = 0
+        for i in range(n_sub):
+            eye_w = world_of(mc.eye) + v_mouth * (i * h)
+            eye_v = v_mouth + mc.lam_rate * tin_w
+            dvec = sinker_pos + sinker_vel * (i * h) - eye_w
+            d = math.hypot(dvec[0], dvec[1])
+            uvec = dvec / d if d > 1e-12 else t_hat
+            rate = float((sinker_vel - eye_v) @ uvec)
+            t_mag = tether.tension_from(d, rate)
+            drive = t_mag * drive_proj
+            resist = 0.0
+            if mc.phase in (HookPhase.DEFORM, HookPhase.CUTTING):
+                resist = mc.c_p * mc.f_t
+            # 切断相で駆動が切断抵抗に届かなければ静止（静摩擦）
+            if mc.phase is HookPhase.CUTTING and mc.lam_rate <= 0.0 and drive * mc.c_p <= tp.cutting_force + tp.friction_per_depth * mc.z:
+                mc.lam_rate = 0.0
+                resist = drive
+            mc.lam_rate += (drive - resist) / m_h * h
+            step = mc.lam_rate * h
+            pt_prev = mc.eye + delta_off
+            mc.eye = mc.eye + step * mc.t_in
+            pt = mc.eye + delta_off
+            f_sink_acc += -t_mag * uvec
+            f_bend_acc += t_mag * bend
+            mc.peak_tension = max(mc.peak_tension, t_mag)
+
+            if mc.phase is HookPhase.SLIDING:
+                hit = None
+                radial = math.hypot(pt[1], pt[2])
+                if pt[0] < 0.0 and radial >= p.suction.cavity_radius and not mc.wall_slipped:
+                    hit = ("wall", pt.copy(), np.array([0.0, pt[1] / radial, pt[2] / radial]))
+                elif pt_prev[0] < 0.0 <= pt[0]:
+                    lam = -pt_prev[0] / (pt[0] - pt_prev[0])
+                    c = pt_prev + lam * (pt - pt_prev)
+                    if self.ellipse_index(c, g, w) >= self.lip_threshold(g, w):
+                        hit = ("lip", c, self.lip_normal(c, g, w))
+                    else:
+                        outcome = MouthOutcome.SLIPPED  # すり抜け
+                        mc.slip_reason = "through"
+                if mc.eye[0] > 0.0 and pt[0] > 0.0 and outcome is MouthOutcome.NONE and hit is None:
+                    outcome = MouthOutcome.SLIPPED
+                    mc.slip_reason = "through"
+                if hit is not None:
+                    kind, c, n_t = hit
+                    cos_b = float(d_p @ n_t)
+                    beta = math.acos(min(max(cos_b, -1.0), 1.0))
+                    c_p = float(mc.t_in @ d_p)
+                    if c_p <= 0.0 or math.tan(beta) > hp.mu_point or cos_b <= 0.0:
+                        if kind == "wall":
+                            mc.wall_slipped = True  # 壁に沿って滑り、次の接触へ
+                        else:
+                            outcome = MouthOutcome.SLIPPED
+                            mc.slip_reason = f"lip_slide(beta={math.degrees(beta):.0f}deg)"
+                    else:
+                        mc.phase = HookPhase.DEFORM
+                        mc.contact_kind, mc.contact_point, mc.n_t = kind, c, n_t
+                        mc.c_p = c_p
+                        mc.delta = mc.delta_rate = mc.f_v = mc.f_t = 0.0
+                if outcome is not MouthOutcome.NONE:
+                    break
+                continue
+
+            # 接触中: 組織の変形・破断・切断
+            mc.delta_rate = mc.c_p * mc.lam_rate
+            if mc.phase is HookPhase.DEFORM:
+                mc.delta += mc.delta_rate * h
+                mc.f_v += (tp.k_dynamic * mc.delta_rate - mc.f_v / tp.tau_s) * h
+                mc.f_t = max(0.0, tp.k_static_1 * mc.delta + tp.k_static_2 * mc.delta**2 + mc.f_v)
+                if mc.delta < 0.0:  # 引き戻されて接触が外れた
+                    mc.phase = HookPhase.SLIDING
+                    mc.f_t = 0.0
+                elif mc.f_t >= rupture_force(mc.delta_rate, tp.f_rupture_0, tp.f_rupture_inf, tp.v_sat):
+                    mc.phase = HookPhase.CUTTING
+                    mc.rupture_speed = mc.delta_rate
+                    mc.z = 0.0
+                # 吐出などで口が開き、ハリ先が口裂の内側に入ると外れる
+                if mc.contact_kind == "lip" and self.ellipse_index(mc.contact_point, g, w) < self.lip_threshold(g, w):
+                    outcome = MouthOutcome.SLIPPED
+                    mc.slip_reason = "opened"
+                    break
+            else:  # CUTTING
+                mc.z = max(0.0, mc.z + mc.delta_rate * h)
+                mc.f_t = tp.cutting_force + tp.friction_per_depth * mc.z
+                if mc.z >= hp.seat_depth:
+                    mc.phase = HookPhase.SEATED
+                    outcome = MouthOutcome.HOOKED
+                    break
+                if t_mag < tp.cutting_force:
+                    mc.low_tension_time += h
+                    if mc.low_tension_time >= tp.shallow_timeout:
+                        outcome = MouthOutcome.SHALLOW
+                        break
+                else:
+                    mc.low_tension_time = 0.0
+            d_p_w = world_dir(d_p)
+            f_fish_acc += mc.f_t * d_p_w
+
+        n_done = i + 1
+        tether.tension = t_mag
+        tether.peak_tension = max(tether.peak_tension, t_mag)
+        eye_w = world_of(mc.eye)
+        eye_v = v_mouth + mc.lam_rate * tin_w
+        contact = world_of(mc.contact_point) if mc.contact_point is not None else mouth
+        fish_forces = [(mouth, f_bend_acc / n_done)]
+        if mc.phase in (HookPhase.DEFORM, HookPhase.CUTTING, HookPhase.SEATED):
+            fish_forces.append((contact, f_fish_acc / n_done))
+        return MouthStepResult(outcome, f_sink_acc / n_done, fish_forces, eye_w, eye_v, t_mag)
+
+
+# ---------------------------------------------------------------------------
+# アワセの結果分類（文書 §7.6）
+# ---------------------------------------------------------------------------
+RESULT_LABELS = {
+    "hooked": "掛かり（口掛かり）",
+    "foul": "スレ掛かり",
+    "shallow": "浅掛かり（外れ）",
+    "slipped": "すっぽ抜け",
+    "miss": "空振り",
+    "tippet_break": "合わせ切れ",
+}
+
+
+def classify_awase(events, t_start: float, t_eval: float = 0.5) -> str:
+    """アワセ開始 t_start から t_eval 秒の物理イベントで結果を分類する。"""
+    window = [e for e in events if t_start <= e.t <= t_start + t_eval]
+    kinds = [e.kind for e in window]
+    for k in ("tippet_break", "hooked", "foul", "shallow", "slipped"):
+        if k in kinds:
+            return k
+    return "miss"

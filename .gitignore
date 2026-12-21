@@ -37,7 +37,6 @@ env/
 Thumbs.db
 
 # Test artifacts
-test_*.py
 *.png
 *.jpg
 *.gif
@@ -59,3 +58,4 @@ htmlcov/
 *#
 GEMINI.md
 physics_log.csv
+*.csv
