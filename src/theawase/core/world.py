@@ -636,8 +636,8 @@ class World:
                 mc = f.mouth_state
                 if mc.phase is HookPhase.EMBEDDED and not mc.swallowed:
                     # 飲み込み: エサとハリを口腔の奥へ運ぶ（文書 v0.2 §4.4）
-                    mc.depth = max(mc.depth, p.suction.cavity_length - 0.5 * f.held.size)
-                    mc.depth_rate = 0.0
+                    # throat.transport_speed で奥へ運ぶ（throat 有効なら喉の狭まりの先まで、hooking の段階 5）
+                    mc.transporting = True
                     mc.swallowed = True
                     self._emit("swallowed", fish=f.name, bait=f.held.name)
             if cmd.spit and f.held is not None and not f.hooked:

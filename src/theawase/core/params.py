@@ -344,6 +344,10 @@ class BehaviorParams:
     # 掛かり率は書き込まない（ユーザー判断 2026-12-21、調査メモ §7.20）。学術的な裏づけはない。1.0 で従来どおり
     dive_hold_factor: float = P(2.5, "-", status="empirical")
     dive_swallow_factor: float = P(4.0, "-", status="empirical")
+    # 飲み込んだ魚はエサを食べている: その時点で保持時間の上限を swallow_hold_factor 倍に延ばす（吐き出しの決定は
+    # 張力のハザードか延びた上限で起きる）。延ばさないと約 0.5 s 後に吐いて喉の狭まりが開き、エサが口腔へ戻っていた。
+    # 「飲まれたら喉の奥に掛かる」に合わせた遷移で、学術的な裏づけはない。1.0 で従来どおり
+    swallow_hold_factor: float = P(3.0, "-", status="empirical")
     # 吐き出しの後の再吸い込み: 同じエサを繰り返し咥えては吐く（味の評価の繰り返し）。確率に活性 a を掛ける
     regrasp_prob: float = P(0.6, "-", status="placeholder")
     # ウワズリ: 空振り・すっぽ抜け・エサが目の前で跳ねたときに警戒し、泳層が浮く（文書 v0.2 §4.3 の Δc_miss, Δy_uw）
@@ -466,6 +470,29 @@ class ContactParams:
 
 
 @dataclass(frozen=True)
+class ThroatParams:
+    """飲み込まれたエサの位置と喉の狭まり（hooking.GeometricPunctureMouth）。
+
+    コイ科は顎に歯がなく、口腔 → 咽頭（口蓋器官）→ 咽頭歯と咀嚼パッドの間の狭いすき間 → 食道の順に並ぶ
+    （Sibbing et al. 1986; Sibbing 1988, コイ）。飲み込まれたエサは口腔の奥（深さ L_c）の狭まりを越え、
+    閉口保持中は狭まりより前へ戻れない。ハリスで引かれてハリがエサから抜けると、ハリ先は前（口の方）を向いて
+    進むので、狭まりの縁（前を向いた組織）に当たれば喉に掛かる（口唇と同じ判定を狭まりの楕円で行う）。
+    寸法はヘラブナの実測がなく、すべて仮置き。
+    """
+
+    enabled: bool = P(True, "-", status="ext")
+    # 狭まり（咽頭歯と咀嚼パッドのすき間）の背腹方向の幅と左右の幅。閉口保持中の値
+    slit_height: float = P(0.002, "m", status="placeholder")
+    slit_width: float = P(0.008, "m", status="placeholder")
+    # 縁の曲率半径（口唇の lip_radius に相当）
+    edge_radius: float = P(0.001, "m", status="placeholder")
+    # 飲み込んだときエサの中心が狭まりからどれだけ奥に入るか
+    swallow_depth: float = P(0.006, "m", status="placeholder")
+    # 飲み込みでエサを奥へ運ぶ速さ。一瞬で運ぶとハリスが一気に伸び（約 2 cm で 1 N 超）、張力の跳びでハリが抜けていた
+    transport_speed: float = P(0.1, "m/s", status="placeholder")
+
+
+@dataclass(frozen=True)
 class CoreParams:
     env: EnvParams = field(default_factory=EnvParams)
     fish: FishParams = field(default_factory=FishParams)
@@ -483,6 +510,7 @@ class CoreParams:
     groundbait: GroundbaitParams = field(default_factory=GroundbaitParams)
     wake: WakeParams = field(default_factory=WakeParams)
     contact: ContactParams = field(default_factory=ContactParams)
+    throat: ThroatParams = field(default_factory=ThroatParams)
     sim: SimParams = field(default_factory=SimParams)
 
     @classmethod

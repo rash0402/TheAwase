@@ -407,6 +407,7 @@ class HeraBrain:
                        and self.rng.random() < 1.0 - math.exp(-sw_rate * self.activity * dt))
             if swallow:
                 self.swallowed = True
+                self.duration *= p.swallow_hold_factor
             if self.spit_decided_at is None:
                 rate = h.lambda_0 + h.beta_T * max(0.0, obs.held_tension - h.tension_detect)
                 if self.timer >= self.duration or (rate > 0.0 and self.rng.random() < 1.0 - math.exp(-rate * dt)):

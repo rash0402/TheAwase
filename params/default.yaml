@@ -205,6 +205,7 @@ behavior:
   swallow_rate: {value: 0.4, unit: 1/s, status: placeholder}
   dive_hold_factor: {value: 2.5, unit: '-', status: empirical}
   dive_swallow_factor: {value: 4.0, unit: '-', status: empirical}
+  swallow_hold_factor: {value: 3.0, unit: '-', status: empirical}
   regrasp_prob: {value: 0.6, unit: '-', status: placeholder}
   miss_caution_gain: {value: 0.15, unit: '-', status: placeholder}
   miss_rise: {value: 0.05, unit: m, status: placeholder}
@@ -274,6 +275,14 @@ contact:
   zeta_point: {value: 0.35, unit: '-', status: placeholder}
   front_alarm_prob: {value: 0.5, unit: '-', status: placeholder}
   release_grace: {value: 0.5, unit: s, status: ext}
+
+throat:
+  enabled: {value: true, unit: '-', status: ext}
+  slit_height: {value: 0.002, unit: m, status: placeholder}
+  slit_width: {value: 0.008, unit: m, status: placeholder}
+  edge_radius: {value: 0.001, unit: m, status: placeholder}
+  swallow_depth: {value: 0.006, unit: m, status: placeholder}
+  transport_speed: {value: 0.1, unit: m/s, status: placeholder}
 
 sim:
   dt_phys: {value: 0.001, unit: s, status: placeholder}

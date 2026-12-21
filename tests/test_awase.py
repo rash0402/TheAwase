@@ -52,16 +52,19 @@ def test_v7_timing_orders_outcomes():
     seeds = range(10)
     for seed in seeds:
         for label, t in (("early", -0.1), ("good", 0.15), ("late", 1.5)):
-            r, _ = _trial(seed, t, SHARP)
+            r, w = _trial(seed, t, SHARP)
+            if r == "hooked" and any(e.kind == "hooked" and e.detail.get("site") == "throat" for e in w.events):
+                r = "throat"  # 飲み込んだ魚は長く咥えており、遅い合わせでは喉に掛かる（§7.21）
             res[label][r] += 1
     n = len(seeds)
     # 早すぎでも稀に掛かる（2026-12-19 の姿勢制限後は 10 回中 2 回）。適正より明確に少なければよい
     assert res["early"]["hooked"] <= n // 4 and res["early"]["slipped"] >= n - 3
     assert res["early"]["hooked"] < res["good"]["hooked"]
     assert res["good"]["hooked"] >= n // 2 + 1
-    # 遅すぎ（1.5 s）はほぼ空振り。刻み（咥えたまま長く処理する、2026-12-20 追加）で保持が延びた魚には
-    # まだ掛かりうるので、口掛かりは 1 回まで許す（10 シード中 1 回）
-    assert res["late"]["miss"] >= n - 1 and res["late"]["hooked"] <= 1
+    # 遅すぎ（1.5 s）は、飲み込んだ魚の喉掛かりを除けばほぼ空振り。刻み（咥えたまま長く処理する、2026-12-20 追加）で
+    # 保持が延びた魚にはまだ口掛かりしうるので、口掛かりは 1 回まで許す（10 シード中 1 回、喉掛かりは 2 回）
+    assert res["late"]["miss"] + res["late"]["throat"] >= n - 1 and res["late"]["hooked"] <= 1
+    assert res["good"]["throat"] == 0
 
 
 @pytest.mark.slow

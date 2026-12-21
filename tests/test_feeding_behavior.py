@@ -108,7 +108,10 @@ def test_swallow_moves_bait_to_back_of_mouth():
     assert run_until(sim, lambda w: any(e.kind == "swallowed" for e in w.events), 2.0)
     f = w.fish[0]
     assert f.mouth_state is not None and f.mouth_state.swallowed
-    assert f.mouth_state.depth > 0.5 * p.suction.cavity_length
+    t_sw = w.t
+    while w.t < t_sw + 0.4:  # throat.transport_speed で奥へ運ばれる
+        sim.advance(sim.dt)
+    assert f.mouth_state is not None and f.mouth_state.depth > p.suction.cavity_length
     t0 = awase(sim, 0.12, 0.08)
     hooked = [e for e in w.events if e.kind == "hooked" and e.t >= t0]
     if hooked:
