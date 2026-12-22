@@ -910,8 +910,14 @@ class CatchShow:
     T_BREAK = 2.3  # 水面に出る
     T_NET = 3.1  # 玉網が寄る
 
-    def __init__(self, params, t0: float, count: int, seed: int = 0):
+    # 合わせで竿を右へこれ以上振ったら、取り込みを右へ寄せる [rad]（約 3°。真上や左は既定の左＝竿先の方）
+    YAW_SIDE = 0.05
+
+    def __init__(self, params, t0: float, count: int, seed: int = 0, yaw: float = 0.0):
         self.t0 = t0
+        # 取り込みの向き: -1 は左（竿先の方、既定）、+1 は右。ウキの画面の左右を釣り人の左右と見て、
+        # 合わせで竿を振った向きへウキが抜け、魚の口から伸びる糸もそちらへ向かい、魚の頭もそちらを向く
+        self.side = 1 if yaw > self.YAW_SIDE else -1
         self.count = count
         self.length = params.fish.length
         self.mass = params.fish.mass
@@ -1004,7 +1010,7 @@ class CatchShow:
 
         合わせの瞬間、ウキは魚に引かれて水中深くへ横倒しに引き込まれている（物理の最後の姿勢から始める）。
         魚が走る間は水中で左右に振られ、浅くなると水中に透けて見える。魚が浮いてくると、ハリからタナの長さ
-        ぶん上にあるウキは道糸に引かれて先に水面を割り、竿先の方（左上）へ斜めに上がって画面から出る。
+        ぶん上にあるウキは道糸に引かれて先に水面を割り、竿先の方（既定は左、右へ合わせたら右）へ水面を滑って画面から出る。
         取り込みでは魚の口から竿先へ糸が伸びる（入門記事: 魚の口を水面に出して寄せ、空気を吸わせる）。
         """
         import dataclasses
@@ -1038,11 +1044,11 @@ class CatchShow:
             # 道糸に引かれてトップが水面を割り、竿先の方へ傾く。胴は水中のまま（拡大画面で胴が大写しにならない）
             u = self._smooth((tau - t1) / 0.35)
             yt = y1 + (0.09 - y1) * u
-            tilt = tilt1 + (-0.6 - tilt1) * u
+            tilt = tilt1 + (0.6 * self.side - tilt1) * u
             # 魚が寄ってくると、ウキは水面を滑って竿先の方（左）へ画面から出ていく。ウキとハリの間はタナの長さ
             # （約 1 m）あるので、魚が画面に浮いてくる前にウキは画面の外にある
             v = self._smooth((tau - (self.T_SURFACE - self.T_FLOAT_OUT)) / self.T_FLOAT_OUT)
-            x = x1 - 0.32 * v
+            x = x1 + 0.32 * self.side * v
         axis = np.array([math.sin(tilt), math.cos(tilt)])
         top = np.array([x, yt])
         bot = top - axis * L
@@ -1057,8 +1063,8 @@ class CatchShow:
         else:
             end = (rect.left - rect.w * 0.1, rect.top - 20)
         if not rect.collidepoint(end):  # ウキが画面の外へ抜けたら、竿先の方（左上）へ
-            end = (rect.left + rect.w * 0.12, rect.top - 4)
-        mid = ((mouth[0] + end[0]) / 2 - 6, (mouth[1] + end[1]) / 2)
+            end = (rect.centerx + self.side * rect.w * 0.38, rect.top - 4)
+        mid = ((mouth[0] + end[0]) / 2 + 6 * self.side, (mouth[1] + end[1]) / 2)
         pts = [mouth, mid, end]
         pygame.draw.aalines(surf, (205, 215, 210), False, pts)
 
@@ -1108,10 +1114,14 @@ class CatchShow:
         under = pygame.Rect(0, wl, rect.w, rect.h - wl)
         if under.h > 0:
             layer.subsurface(under).fill((120, 160, 150, 150), special_flags=pygame.BLEND_RGBA_MULT)
+        # 右へ合わせたときは魚と網を左右反転して描く（網は右手前から、魚の頭は右）
+        mx = (lambda x: rect.left + rect.right - x) if self.side > 0 else (lambda x: x)  # noqa: E731
+        if self.side > 0:
+            layer = pygame.transform.flip(layer, True, False)
         surf.blit(layer, rect)
         pygame.draw.line(surf, (205, 225, 220), (rect.left, waterline), (rect.right, waterline), 1)
         psi = math.pi - tilt
-        mouth = (cxf + math.cos(psi) * 0.5 * self.length * sc, cy + bob - math.sin(psi) * 0.5 * self.length * sc)
+        mouth = (mx(cxf + math.cos(psi) * 0.5 * self.length * sc), cy + bob - math.sin(psi) * 0.5 * self.length * sc)
         self._draw_line_to_fish(surf, rect, waterline, mouth, cam)
 
         # しぶき（水面に出た瞬間）
@@ -1131,7 +1141,7 @@ class CatchShow:
             _, _, _, bottom = self._net_geometry(net_cx, rim_y, sc, bag_k)
             for i, (vx, vy, life) in enumerate(self.drops[:24]):
                 ph = (tau * (1.3 + 0.4 * life) + i * 0.37) % 1.0
-                x = bottom[0] + vx * depth * 0.9
+                x = mx(bottom[0] + vx * depth * 0.9)
                 y0 = bottom[1] - depth * 0.15 * abs(vy)
                 y = y0 + ph * ph * (waterline - y0)
                 if y < waterline:
@@ -1142,7 +1152,7 @@ class CatchShow:
             for j, grow in enumerate((0.0, 0.18)):
                 rr = int(self.length * sc * (0.68 + grow + 0.1 * math.sin(tau * 2.0 + j)) * (0.6 + 0.4 * k_net))
                 ring = pygame.Rect(0, 0, 2 * rr, max(4, rr // 7))
-                ring.center = (int(net_cx - rect.left), waterline + 2 - rect.top)
+                ring.center = (int(mx(net_cx) - rect.left), waterline + 2 - rect.top)
                 pygame.draw.ellipse(rip, (200, 222, 220, int(60 * (1 - k_up) * k_net / (1 + j))), ring, 1)
             surf.blit(rip, rect)
         self._draw_text(surf, rect, tau)

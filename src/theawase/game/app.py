@@ -177,7 +177,7 @@ class App:
         if res is not None and res.kind == "hooked" and self.float_view.show is None:
             snap = self.session.snapshot
             self.float_view.celebrate(CatchShow(self.session.world.params, snap.t, self.session.hits,
-                                                seed=self.session.round_no), snap.float_top[0])
+                                                seed=self.session.round_no, yaw=res.awase_yaw), snap.float_top[0])
         if self.session.round_no != self._round_seen:
             self._round_seen = self.session.round_no
             self.float_view.reset()
