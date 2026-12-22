@@ -336,7 +336,7 @@ class World:
         """竿の面の複数点 (n, 2) での水の速度 (n, 2)。
 
         魚体が押しのける流れ（等価球の双極子）・後流の渦輪・呼吸の流れは 3D（plane.py）で求めて竿の面の成分を取る。
-        吸い込み流は従来どおり魚の面の 2D 座標のまま重ねる（口はエサのそばで、取り込みの瞬間に面を口へ合わせるので差は小さい）。
+        吸い込み流は口軸まわりに軸対称とし、口軸からの距離を 3D で測る（魚の面の中では従来の 2D と同じ）。
         """
         pts = np.asarray(pts, float)
         n = len(pts)
@@ -362,19 +362,23 @@ class World:
             if self.params.wake.enabled:
                 u3 += self.wake.respiration_velocity3(p3, f, self.t)
             if getattr(f.suction, "_u", 1.0) != 0.0:
-                # 吸い込み流は魚の面の 2D で求め、点を魚の面へ射影して重ねる（口のそばでは面からのずれは小さい）
-                mouth, axis = b.mouth(), b.axis()
-                pl = f.plane
-                # 口から遠い（魚の面内の距離が到達距離を超える）点の流れは 0 なので呼ばない。
+                # 口軸まわりに軸対称: 口軸に沿う距離 a と口軸からの距離 ρ の 2D の点で求めて 3D へ戻す
+                mouth, axis, normal = b.mouth(), b.axis(), b.normal()
+                m3, a3, n3 = f.plane.point(mouth), f.plane.vec(axis), f.plane.vec(normal)
+                # 口から到達距離より遠い点の流れは 0 なので呼ばない。
                 # reach() を持たない差し替えモデルでは全点を評価する
                 reach = getattr(f.suction, "reach", None)
                 rmax = 1.001 * reach() if reach is not None else math.inf
-                m3 = pl.point(mouth)
-                c_, s_ = pl.cs
-                rel = p3 - m3
-                far = (rel[:, 0] * c_ + rel[:, 2] * s_) ** 2 + rel[:, 1] ** 2 > rmax * rmax
+                rels = p3 - m3
+                far = (rels**2).sum(axis=1) > rmax * rmax
                 for i in np.flatnonzero(~far):
-                    u3[i] += pl.vec(f.suction.flow_at(pl.unpoint(p3[i]), mouth, axis))
+                    rel = rels[i]
+                    a = float(rel @ a3)
+                    radial = rel - a * a3
+                    rho = math.sqrt(float(radial @ radial))
+                    er = radial / rho if rho > 1e-12 else n3
+                    u2 = f.suction.flow_at(mouth + a * axis + rho * normal, mouth, axis)
+                    u3[i] += float(u2 @ axis) * a3 + float(u2 @ normal) * er
         return u3 if dim == 3 else u3[:, :2]
 
     def velocity_gradient(self, pt: np.ndarray, eps: float = 5e-4) -> np.ndarray:
@@ -721,6 +725,7 @@ class World:
                 mouth=f.body.mouth(), target=None if target is None else f.plane.unpoint(target.pos),
                 scent=self.scent_at(self.mouth3(f)), holding=f.held is not None, held_tension=held_t,
                 suction_busy=f.suction.busy, captured=f.held is not None, hooked=f.hooked, home=f.home,
+                target_offset=0.0 if target is None else abs(f.plane.offset(target.pos)),
                 target_speed=0.0 if target is None else _norm(target.vel),
                 groundbait=self.groundbait is not None,
                 nibble_particle=self.nibble_particle(f, target) if f.state_name == "品定め" else None,
@@ -757,8 +762,14 @@ class World:
                 # 吐いた後にウキが余分に沈んでいた）
                 self._release(f, b.pos.copy(), f.plane.vec(f.body.point_velocity(m)), strip_bait=False)
 
-        # 1b) 咥えている間の向きの変化（plane.py）: 目標の向きへ turn_rate で回る
+        # 1b) 水平の向きの変化（plane.py）。狙うエサの方へ向く（寄り・品定め・吸い込み）、咥えている間は目標の向きへ回る
         for f in self.fish:
+            if commands[f.name].track:
+                target = self._choose_target(f)
+                err = 0.0 if target is None else f.plane.heading_error(f.body.pos, target.pos)
+                rate = min(max(p.fish.track_gain * err, -p.fish.turn_rate), p.fish.turn_rate)
+                f.plane.turn(f.plane.yaw + rate * h, float(f.body.pos[0]), rate)
+                continue
             tgt = getattr(f, "yaw_target", None)
             if f.held is None or f.hooked or tgt is None:
                 f.plane.yaw_rate = 0.0
@@ -944,33 +955,32 @@ class World:
                 if b.state is not BaitState.FREE:
                     continue
                 s1, s2 = f.body.to_mouth_frame(f.plane.unpoint(b.pos))
+                s3 = f.plane.offset(b.pos) * mouth_facing(f)  # 口の幅方向のずれ（口座標の e3）
                 key = (f.name, b.name)
                 s1_prev = self._s1_prev.get(key, s1)
                 self._s1_prev[key] = s1
                 if not (s1_prev > 0.0 >= s1) or not sucking:
                     continue
                 d = b.size
-                a_eff = 0.5 * g - 0.5 * d
-                if a_eff > 0.0 and abs(s2) < a_eff and (0.5 * w - 0.5 * d) > 0.0:
+                a_eff, b_eff = 0.5 * (g - d), 0.5 * (w - d)
+                # エサが口裂の楕円（高さ G・幅 W_m）をエサの半径だけ縮めた内側を通れば取り込む
+                if a_eff > 0.0 and b_eff > 0.0 and (s2 / a_eff) ** 2 + (s3 / b_eff) ** 2 < 1.0:
                     b.state = BaitState.IN_MOUTH
                     b.holder = f
                     f.held = b
-                    # 魚の面の回転軸を口に合わせる（取り込みの瞬間、口とエサは竿の面上で一致する）。
                     # 口座標の背側は左向きの魚では 2D 法線の逆（hooking.mouth_frame）
-                    f.plane.anchor(float(f.body.mouth()[0]), float(b.pos[0]), float(b.pos[2]))
-                    # 口合わせで魚体が横へずれて（面外のずれの分）重なった糸は、体の脇にあるとみなす（離れれば自動で外れる）
-                    self._beside.update((k, f.name) for k in (*(x.name for x in self.baits), "_float_sinker"))
                     # 咥えた後に向きを変える量（魚体の中心まわり）。オモリの真下から離れていれば糸が口の横から来る
                     ts = p.fish.turn_spread
                     f.yaw_target = f.plane.yaw + (float(self._yaw_rng.uniform(-ts, ts)) if ts > 0.0 else 0.0)
                     f.mouth_state = self.mouth_model.capture(b, s2 * mouth_facing(f), f.rng if hasattr(f, "rng") else self.rng)
+                    f.mouth_state.side = s3
                     # 糸の経路長が取り込みの瞬間に跳ばないよう、エサ中心は実際の位置（口裂面のすぐ内側）から始める
                     f.mouth_state.depth = max(-s1, 1e-4)
                     rel = b.vel - f.plane.vec(f.body.point_velocity(f.body.mouth()))
                     f.mouth_state.depth_rate = max(0.0, -float(rel @ f.plane.vec(f.body.axis())))
                     self._emit("capture", fish=f.name, bait=b.name, gape=g)
                     break
-                if abs(s2) < 0.5 * g + 0.5 * d:
+                if (s2 / (0.5 * (g + d))) ** 2 + (s3 / (0.5 * (w + d))) ** 2 < 1.0:
                     # 口唇に当たって入れない（吸い込み損ね）: 口裂面の外へ押し戻す
                     e1 = f.plane.vec(f.body.axis())
                     b.pos = b.pos + (1e-5 - s1) * e1

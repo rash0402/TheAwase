@@ -12,6 +12,7 @@ import numpy as np
 
 from theawase.core.fish.behavior import HeraState
 from theawase.core.params import CoreParams
+from theawase.core.plane import FishPlane
 from theawase.core.simulator import HandInput, Simulator
 from theawase.core.world import World
 
@@ -31,6 +32,8 @@ def bite_ready_world(params: CoreParams | None = None, seed: int = 0, settle: fl
     fish.body.psi = psi
     fish.body.vel[:] = 0.0
     fish.body.omega = 0.0
+    # 待つ間に仕掛けは流れるので、エサが魚の面に乗るように面を置き直す（向き χ は変えない）
+    fish.plane = FishPlane(fish.plane.yaw, float(bait.pos[0]), origin_z=float(bait.pos[2]))
     fish.body.pos = fish.plane.unpoint(bait.pos) - e * (gap + p.fish.mouth_offset)
     fish.home = fish.body.pos.copy()
     fish.brain.cooldown = 0.0

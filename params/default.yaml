@@ -33,6 +33,7 @@ fish:
   yaw_spread: {value: 1.5707963267948966, unit: rad, status: placeholder}
   turn_spread: {value: 0.7853981633974483, unit: rad, status: placeholder}
   turn_rate: {value: 1.0, unit: rad/s, status: placeholder}
+  track_gain: {value: 4.0, unit: 1/s, status: placeholder}
 
 suction:
   gape_rest: {value: 0.005, unit: m, status: derived}

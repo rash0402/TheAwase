@@ -66,6 +66,7 @@ class MouthContents:
     depth: float  # エサ中心の深さ s = −s1 [m]
     lateral: float  # 口裂通過時の s2 [m]
     roll: float  # ハリのロール角 φ [rad]
+    side: float = 0.0  # 口裂通過時の s3（口の幅方向のずれ）[m]
     depth_rate: float = 0.0
     phase: HookPhase = HookPhase.EMBEDDED
     eye: np.ndarray = field(default_factory=lambda: np.zeros(3))  # ハリの目（口座標）
@@ -277,11 +278,13 @@ class GeometricPunctureMouth:
             L = |a − eye| + |sinker − a|,   a = mouth + η e2,  |η| ≤ G/2
         をとる。η は、オモリを口裂面で折り返した点と目を結ぶ直線が口裂面と交わる位置
         （鏡像法）を開口幅で切ったもので、オモリが口の前でも後ろでも連続に変わる。
+        エサが口の幅方向に mc.side ずれて入ったときは、a も同じだけずらす（取り込みの瞬間に経路の長さが跳ばない）。
         目→オモリの直線距離を使うと、オモリが口の後ろ側にあるとき（魚が頭を下げて潜る・離れる）
         エサが口裂へ向かうほど糸が伸びることになり、張力が暴走する。
         仮想端点は a からオモリと反対向きに |a − eye| 離れた点（糸の全長が L になる）。
         速度は a を口と一緒に動く点として求める（L は η について最小なので一次の誤差がない）。
         """
+        mouth = mouth + mc.side * np.cross(e1, e2)
         eye = mouth - mc.depth * e1 + mc.lateral * e2
         rel = sinker_pos - mouth
         s1, s2 = float(rel @ e1), float(rel @ e2)
@@ -389,7 +392,7 @@ class GeometricPunctureMouth:
         elif mc.depth < 0.0:
             outcome = MouthOutcome.EXPELLED
 
-        eye3 = mouth - mc.depth * e1 + mc.lateral * e2
+        eye3 = mouth - mc.depth * e1 + mc.lateral * e2 + mc.side * fr.e3
         eye_v3 = v_mouth - mc.depth_rate * e1
         eye = fr.mouth2 - mc.depth * fr.e1_2 + mc.lateral * fr.e2_2
         eye_v = fish.body.point_velocity(fr.mouth2) - mc.depth_rate * fr.e1_2
@@ -410,7 +413,7 @@ class GeometricPunctureMouth:
                 rate = float((sv3 - vend_v) @ (dvec / d)) if d > 1e-12 else 0.0
                 if tether.tension_from(d, rate) > b.bait_p.hook_hold_force:
                     mc.phase = HookPhase.SLIDING
-                    mc.eye = np.array([-mc.depth, mc.lateral, 0.0])
+                    mc.eye = np.array([-mc.depth, mc.lateral, mc.side])
                     mc.lam_rate = 0.0
                     rest = dt - (k - 1) * h
                     sub = self._step_hook(fish, mc, tether, sinker_pos + sinker_vel * (dt - rest), sinker_vel, rest)

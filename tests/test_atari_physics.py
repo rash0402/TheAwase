@@ -291,7 +291,7 @@ def test_crowding_brings_line_touches():
         def watch(pa, pb, key=None):
             hit = detour(pa, pb, key)
             name = None if hit is None else hit[1].name
-            if name is not None and last.get(key) != name:
+            if name is not None and last.get(key) is None:  # 触れている魚どうしの入れ替わりは除く（経路の長さは連続）
                 onset.append(hit[3])
             last[key] = name
             return hit

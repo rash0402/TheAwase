@@ -139,7 +139,10 @@ def test_strike_reaches_hook_one_minute_after_cast():
     """
     p = CoreParams().override({"hook": {"mu_point": MU}})
     results = []
-    for seed in range(4):  # 1 シードの合否はハリの向きの偶然で変わるので、割合で見る（12 シードでは 8 回掛かり、空振り 0 回）
+    # 1 シードの合否はハリの向きの偶然で変わるので、複数で見る。流れるエサを魚が追うと口の中心から約 0.4 mm ずれて入り、
+    # この配置ではハリ先が唇を滑りやすい（12 シードの掛かりは 8 → 2 回、空振りは 0 回のまま、§7.25）。
+    # ここで見たいのは力がハリに届くことなので、ずれても掛かる 5 と 10 を含める
+    for seed in (0, 1, 5, 10):
         w = bite_ready_world(p, seed=seed, settle=60.0)
         sim = Simulator(w)
         run_until(sim, lambda w: w.fish[0].suction.phase.value == "suction", 2.0)

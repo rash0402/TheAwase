@@ -34,8 +34,8 @@ class FishPlane:
 
     yaw = χ [rad]（竿の面 +x から +z へ水平に測る）。魚の面の 2D 座標 x は、3D の点
     (pivot_x, ·, origin_z) を x = x_ref として、方位 (cos χ, 0, sin χ) に沿って測る。
-    取り込みの瞬間は pivot_x = x_ref = 口の x、origin_z = 0（口がエサと同じ竿の面上の点）。
-    魚が向きを変える（turn）と、面は魚体の中心を通る鉛直軸まわりに回る。
+    魚が向きを変える（turn）と、面は魚体の中心を通る鉛直軸まわりに回る。寄る間は狙うエサの方へ回るので
+    （heading_error）、エサは吸い込む前に面の上へ来る。面を平行移動させることはない（魚体が跳ぶため）。
     """
 
     yaw: float = 0.0
@@ -55,10 +55,15 @@ class FishPlane:
     def xr(self) -> float:
         return self.pivot_x if self.x_ref is None else self.x_ref
 
-    def anchor(self, x: float, X: float | None = None, Z: float = 0.0) -> None:
-        """魚の面の 2D の x の点が 3D の (X, ·, Z) に来るように面を平行移動する（取り込みの瞬間、口をエサに合わせる）。"""
-        self.pivot_x = float(x if X is None else X)
-        self.x_ref, self.origin_z = float(x), float(Z)
+    def offset(self, p3: np.ndarray) -> float:
+        """3D 点の、面からの水平のずれ（面の法線 (−sin χ, 0, cos χ) の側が正）。"""
+        c, s = self.cs
+        return -(float(p3[0]) - self.pivot_x) * s + (float(p3[2]) - self.origin_z) * c
+
+    def heading_error(self, body2: np.ndarray, p3: np.ndarray) -> float:
+        """魚体の中心 body2（2D）から見て、点 p3 が面に入るまでに要る水平の回転角 [rad]（±π/2 以内）。"""
+        along = float(self.unpoint(p3)[0]) - float(body2[0])
+        return math.remainder(math.atan2(self.offset(p3), along), math.pi)
 
     def turn(self, new_yaw: float, about_x: float, rate: float = 0.0) -> None:
         """面を 2D の x = about_x の点（魚体の中心）を通る鉛直軸まわりに回し、向きを new_yaw にする。"""
