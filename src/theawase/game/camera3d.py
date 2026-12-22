@@ -85,3 +85,16 @@ def yaw_text(yaw: float) -> str:
     if abs(deg) < 1.0:
         return "正面"
     return f"{'右' if deg > 0 else '左'} {abs(deg):.0f}°"
+
+
+def follow_x(cam_x: float, target_x: float, dt: float, dead: float = 0.02, tau: float = 0.5) -> float:
+    """ウキの画面の視点の横位置を、ウキ（target_x）に遅れてなめらかについていかせる。
+
+    視点からのずれが dead [m] を超えた分だけを、時定数 tau [s] で詰める。ずれ全体の割合で一度に動かすと、
+    ウキがゆっくり寄るとき、ずれが dead を超えるたびに視点が数 mm 跳び（画面で約 7 px）、ウキが横にピクッと動いて見えた。
+    """
+    d = target_x - cam_x
+    excess = d - min(max(d, -dead), dead)
+    if excess == 0.0 or dt <= 0.0:
+        return cam_x
+    return cam_x + excess * (1.0 - math.exp(-dt / tau))

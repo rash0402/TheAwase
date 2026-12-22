@@ -30,6 +30,11 @@ class SessionConfig:
     angle_max_offset: float = 1.0  # 竿角の上限（既定角からの差）[rad]
     activity: float = 0.5  # 魚の活性 a ∈ [0, 1] の初期値（ゲーム画面の活性バーで変えられる）
     yaw_limit: float = 0.8  # 竿を左右に振れる角の上限（構えた向きからの差の絶対値）[rad]
+    # 左右の振りを合わせに数えるのは、竿が構えの高さ付近（構えより sweep_rest_tolerance [rad] 以上は下げていない）にあり、
+    # trigger_window 秒の中で sweep_drop_tolerance [rad] 以上下げている最中でないときだけ。
+    # 手でマウスを下へ動かすと左右にもずれるので、それを横合わせと取らない
+    sweep_rest_tolerance: float = 0.02
+    sweep_drop_tolerance: float = 0.03
     activity_step: float = 0.1  # 活性バーの 1 回の操作での変化量
 
 
@@ -92,9 +97,13 @@ class AwaseDetector:
         # 構えた仰角（竿掛け）。与えると、それより下での上げ下げ（下げた竿を構えに戻すなど）は数えない
         self.rest_angle = rest_angle
         self.hist: collections.deque[tuple[float, float, float]] = collections.deque()
+        self._raw_hist: collections.deque[tuple[float, float]] = collections.deque()
+        self._raw: float | None = None
 
     def reset(self) -> None:
         self.hist.clear()
+        self._raw_hist.clear()
+        self._raw = None
 
     def feed(self, t: float, angle: float, yaw: float = 0.0) -> float | None:
         """角度を記録し、アワセを検出したらその開始時刻（竿を動かし始めた時刻）を返す。
@@ -103,6 +112,10 @@ class AwaseDetector:
         """
         c = self.cfg
         prev = self.hist[-1] if self.hist else None
+        self._raw = angle  # 構えより下も含めた仰角（下げている最中かを見る）
+        self._raw_hist.append((t, angle))
+        while self._raw_hist and self._raw_hist[0][0] < t - c.trigger_window:
+            self._raw_hist.popleft()
         if self.rest_angle is not None:
             angle = max(angle, self.rest_angle)
         sweep = abs(yaw)
@@ -113,20 +126,26 @@ class AwaseDetector:
             return None
         dt = t - prev[0]
         # 立てる・振り出す向きの成分だけを足す（下げる・戻すは 0）
-        rate = max(angle - prev[1], 0.0) / dt + max(sweep - prev[2], 0.0) / dt
+        # 竿を下げている最中・構えより下にあるときは、左右のずれを数えない（下げる手の動きに混じる横ずれ）
+        a_raw = angle if self._raw is None else self._raw
+        lowered = self.rest_angle is not None and a_raw < self.rest_angle - c.sweep_rest_tolerance
+        dropping = max(a for _, a, _ in self.hist) - angle > c.sweep_drop_tolerance or \
+            (len(self._raw_hist) > 1 and max(a for _, a in self._raw_hist) - a_raw > c.sweep_drop_tolerance)
+        w_sweep = 0.0 if (lowered or dropping) else 1.0
+        rate = max(angle - prev[1], 0.0) / dt + w_sweep * max(sweep - prev[2], 0.0) / dt
         # 窓の中で、それ以前の最も低い（振れの小さい）点から今までに立てた・振り出した量
         best, i_start = 0.0, None
         a_run, s_run = math.inf, math.inf
         for i, (_, a, sw) in enumerate(self.hist):
-            if a + sw < a_run + s_run:
+            if a + w_sweep * sw < a_run + w_sweep * s_run:
                 a_run, s_run, i_start = a, sw, i
         if i_start is not None:
-            best = max(angle - a_run, 0.0) + max(sweep - s_run, 0.0)
+            best = max(angle - a_run, 0.0) + w_sweep * max(sweep - s_run, 0.0)
         if best >= c.trigger_rise and rate >= c.trigger_rate:
             # 動かし始め = 最低点付近にあった最後の時刻
             a0, s0 = self.hist[i_start][1], self.hist[i_start][2]
             return max(tt for tt, a, sw in self.hist
-                       if max(a - a0, 0.0) + max(sw - s0, 0.0) <= 0.1 * c.trigger_rise)
+                       if max(a - a0, 0.0) + w_sweep * max(sw - s0, 0.0) <= 0.1 * c.trigger_rise)
         return None
 
 
