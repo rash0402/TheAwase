@@ -72,14 +72,17 @@ def test_tension_follows_line_path_around_lip():
 
 
 def test_first_touch_of_line_starts_from_zero_push():
-    """魚がどの向きから近づいても、触れた瞬間に糸が体の反対側へ瞬間移動しない。"""
+    """魚がどの向きから近づいても、触れた瞬間に糸が体の反対側や体高の側へ瞬間移動しない。
+
+    横腹に触れた糸は押し出さず、体の脇を滑っているとみなす（side_normal_cos、§7.24）。
+    """
     w = World(CoreParams())
     w.t = 10.0
     f = w.fish[0]
     pa, pb = w.sinker.pos.copy(), w.baits[1].pos.copy()
     mid = 0.5 * (pa + pb)
     rng = np.random.default_rng(3)
-    touched = 0
+    touched = beside = 0
     for _ in range(60):
         f.plane = FishPlane(rng.uniform(-1.2, 1.2), float(mid[0] + rng.uniform(-0.1, 0.1)))
         f.body.psi = rng.uniform(-0.6, 0.6)
@@ -89,10 +92,14 @@ def test_first_touch_of_line_starts_from_zero_push():
             f.body.pos = np.array([mid[0] + x, y])
             hit = w._contact_detour(pa, pb, "lower")
             if hit is not None:
-                assert hit[3] < 5e-3, (f.plane.yaw, f.body.psi, hit[3])
+                assert hit[3] < 5e-4, (f.plane.yaw, f.body.psi, hit[3])
                 touched += 1
                 break
-    assert touched > 30
+            if w._beside:
+                beside += 1
+                break
+    assert touched > 20
+    assert 0 < beside < touched
 
 
 def test_line_beside_body_is_not_pushed_when_grace_ends():

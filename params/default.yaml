@@ -231,7 +231,7 @@ scent:
 groundbait:
   enabled: {value: true, unit: '-', status: ext}
   on_upper: {value: true, unit: '-', status: ext}
-  upper_dissolve_factor: {value: 5.0, unit: '-', status: placeholder}
+  upper_dissolve_factor: {value: 3.0, unit: '-', status: placeholder}
   lower_dissolve_factor: {value: 0.2, unit: '-', status: placeholder}
   release_fraction: {value: 0.9, unit: '-', status: placeholder}
   parcel_volume: {value: 1.5e-09, unit: m^3, status: ext}
@@ -275,6 +275,7 @@ contact:
   zeta_point: {value: 0.35, unit: '-', status: placeholder}
   front_alarm_prob: {value: 0.5, unit: '-', status: placeholder}
   release_grace: {value: 0.5, unit: s, status: ext}
+  side_normal_cos: {value: 0.2, unit: '-', status: placeholder}
 
 throat:
   enabled: {value: true, unit: '-', status: ext}
