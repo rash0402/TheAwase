@@ -45,7 +45,7 @@ suction:
   kappa: {value: 2.8, unit: '-', status: derived}
   xi_max: {value: 2.0, unit: '-', status: derived}
   angular_exponent: {value: 2.0, unit: '-', status: placeholder}
-  duration: {value: 0.23, unit: s, status: derived}
+  duration: {value: 0.17, unit: s, status: placeholder}
   cavity_length: {value: 0.03, unit: m, status: placeholder}
   cavity_radius: {value: 0.008, unit: m, status: placeholder}
   protrusion_max: {value: 0.006, unit: m, status: placeholder}

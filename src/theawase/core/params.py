@@ -100,8 +100,9 @@ class SuctionParams:
     kappa: float = P(2.8, "-", status="derived")
     xi_max: float = P(2.0, "-", status="derived")
     angular_exponent: float = P(2.0, "-", status="placeholder")
-    # 吸い込み開始から流れが弱まり始めるまで。close_time と合わせて 0.26 s（コイの取り込み相 0.26 ± 0.04 s, Provini et al. 2022）
-    duration: float = P(0.23, "s", status="derived")
+    # 吸い込み開始から口を閉じ始めるまで。close_time と合わせて 0.20 s（ユーザーの選択。調査メモ §7.27）。
+    # コイの取り込み相は 0.26 ± 0.04 s（Provini et al. 2022）で、それよりやや短い
+    duration: float = P(0.17, "s", status="placeholder")
     cavity_length: float = P(0.03, "m", status="placeholder")
     cavity_radius: float = P(0.008, "m", status="placeholder")
     protrusion_max: float = P(0.006, "m", status="placeholder")

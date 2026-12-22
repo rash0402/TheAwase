@@ -79,11 +79,11 @@ def test_v4_intake_volume_order(params):
         s.step(dt)
         v += s.flow_rate() * dt
     assert 5e-6 < v < 1e-4
-    assert v == pytest.approx(16.9e-6, rel=0.05)  # 吸い込みを 0.26 s にする前は 11 mL（調査メモ §7.27）
+    assert v == pytest.approx(14.3e-6, rel=0.05)  # 吸い込みを延ばす前は 11 mL（調査メモ §7.27）
 
 
-def test_intake_lasts_as_long_as_carp_and_flow_is_sustained(params):
-    """取り込みの長さはコイの実測 0.26 ± 0.04 s（Provini et al. 2022）に入り、流速はピークの後も flow_sustain 倍以上で続く。"""
+def test_intake_duration_and_sustained_flow(params):
+    """取り込みは閉口まで約 0.2 s（調査メモ §7.27）続き、流速はピークの後も flow_sustain 倍以上を保つ。"""
     s, sp = _suction(params), params.suction
     s.strike()
     dt, t, late = 1e-4, 0.0, []
@@ -92,7 +92,7 @@ def test_intake_lasts_as_long_as_carp_and_flow_is_sustained(params):
         t += dt
         if s.phase is SuctionPhase.SUCTION and t > sp.flow_peak_ratio * sp.t_peak_gape:
             late.append(s.flow_speed())
-    assert 0.22 <= t <= 0.30
+    assert t == pytest.approx(0.20, abs=0.005)
     assert min(late) >= sp.flow_sustain * sp.U_max
     assert max(-np.diff(late)) < 0.01 * sp.U_max  # ピークのところで跳ばない
 
