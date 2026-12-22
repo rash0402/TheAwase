@@ -9,7 +9,7 @@ from __future__ import annotations
 import collections
 import enum
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from theawase.core.hooking import classify_awase
 from theawase.core.params import CoreParams
@@ -196,6 +196,11 @@ class GameSession:
         angle = self.clamp_angle(angle)
         yaw = min(max(yaw, -self.cfg.yaw_limit), self.cfg.yaw_limit)
         self.yaw = yaw
+        if self.landed:
+            # 口掛かりの後は取り込みの演出だけ（ファイトはない）。物理は掛かった瞬間で止め、表示の時計だけ進める
+            # （止めないと、竿を立てたままの手元で魚に引かれてハリスが切れ、軽くなったウキが浮き上がる）
+            self.snapshot = replace(self.snapshot, t=self.snapshot.t + frame_dt)
+            return self.snapshot
         snap = self.sim.advance(frame_dt, HandInput(self.pivot, angle, self.rest_yaw + yaw))
         self.snapshot = snap
         w = self.world
@@ -235,6 +240,11 @@ class GameSession:
             st = s
         return st
 
+    @property
+    def landed(self) -> bool:
+        """口掛かりの結果が出て、取り込みの演出中か。"""
+        return self.phase is Phase.RESULT and self.result is not None and self.result.kind == "hooked"
+
     def _make_result(self, kind: str, t0: float) -> RoundResult:
         title, sub = RESULT_TEXT[kind]
         details: list[str] = []
@@ -262,6 +272,8 @@ class GameSession:
             d = hit.detail
             if d.get("swallowed"):
                 details.append("エサを飲み込まれていた（深掛かり）")
+            if kind == "hooked" and d.get("site") == "throat":
+                title, sub = "喉掛かり", "飲まれていた（深掛かり）"
             if d.get("site") in SITE_TEXT:
                 details.append(f"掛かった位置: {SITE_TEXT[d['site']]}")
             elif d.get("contact") in CONTACT_TEXT:

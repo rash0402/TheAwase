@@ -278,15 +278,29 @@ def test_tsun_sink_matches_inertial_estimate():
 def test_crowding_brings_line_touches():
     """寄りの密度（fish.count）を上げると、体が糸に触れる出来事が出る（1 尾では出ない）。§3 の検証項目。
 
-    接触は魚の動きしだいで起きる時刻がシードで大きく変わる。仕掛けを 3D にした後（2026-12-22）、6 尾・15 s で
-    接触が出たのは 12 シード中 3 シード（2, 5, 8）。以前は魚の面の 2D の口の位置と竿の面のエサの距離で匂いと狙いを
-    決めていて、横にずれた面の魚もエサに近いとみなしていた。押し出す側の選び方は PR 11 と同じ（近い側の表面）。
+    接触は魚の動きしだいで、6 尾・15 s で出るのは 12 シード中 4 シード（2026-12-22）。仕掛けを 3D にし、匂いと狙いを
+    3D の距離で測るようにした後は 12 シード中 2 シード（5, 8）。以前はシード 0〜3 のうち
+    2 つで出ていたが、体の脇にある糸を途中から押し出す瞬間移動（§7.22）を数えたものだったので、シードを取り直した。
+    どの接触も押しのけ量ほぼ 0 から始まる（始まらなければ糸が瞬間移動している）。
     """
     def touches(count, seed, seconds=15.0):
         w = World(CoreParams().override({"fish": {"count": count}, "sim": {"seed": seed}}))
+        detour, last, onset = w._contact_detour, {}, []
+
+        def watch(pa, pb, key=None):
+            hit = detour(pa, pb, key)
+            name = None if hit is None else hit[1].name
+            if name is not None and last.get(key) != name:
+                onset.append(hit[3])
+            last[key] = name
+            return hit
+
+        w._contact_detour = watch
         w.run(seconds)
         assert w.guard_trips == 0
+        assert all(lam < 2e-3 for lam in onset), onset
         return sum(e.kind == "line_touch" for e in w.events)
 
     assert touches(1, 2) == 0
-    assert sum(touches(6, seed) > 0 for seed in (2, 5, 8)) >= 2
+    assert touches(6, 1) == 0  # 以前は上下のハリスが 14〜53 mm 瞬間移動していたシード
+    assert sum(touches(6, seed) > 0 for seed in (5, 6, 8)) >= 2
