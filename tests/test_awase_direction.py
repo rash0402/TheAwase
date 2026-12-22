@@ -225,3 +225,33 @@ def test_float_view_camera_follows_without_jumps():
     for _ in range(int(5 / dt)):
         cam = follow_x(cam, -0.2, dt)
     assert abs(-0.2 - cam) < 0.021
+
+
+def _mouse_series(moves, rest=-0.167, sens=350.0, band=14.0):
+    """マウスの移動量 (下が負の縦 px, 右が正の横 px) の列 → (仰角, 左右の振り) の列（app の換算と同じ遊び・下限）。"""
+    lo = rest + SessionConfig().angle_min_offset
+    out = []
+    for dy, dx in moves:
+        d = math.copysign(max(abs(dy) - band, 0.0), dy)
+        e = math.copysign(max(abs(dx) - band, 0.0), dx)
+        out.append((max(rest + d / sens, lo), e / sens))
+    return out
+
+
+def test_lowering_with_sideways_hand_drift_is_not_awase():
+    """マウスを下へ動かす手は左右にもずれる。斜め下・揺れながら下げる・下げきってから横にずれる、はどれも合わせにしない
+    （実機の報告「竿を下に動かしたときも合わせになる」の再現。横の振りを合わせに数え始めてから起きていた）。"""
+    ts = [k / 60 for k in range(80)]
+    cases = {
+        "下げながら右へずれる": [(-1000 * t, 300 * t) for t in ts],
+        "斜め右下": [(-700 * t, 700 * t) for t in ts],
+        "揺れながら下げる": [(-800 * t, 40 * math.sin(12 * t)) for t in ts],
+        "下げきってから横へずれる": [(-min(300 * t, 300), 450 * max(t - 0.3, 0.0)) for t in ts],
+    }
+    for name, mv in cases.items():
+        det = AwaseDetector(SessionConfig(), rest_angle=-0.167)
+        assert _feed_series(det, _mouse_series(mv)) is None, name
+    # 構えの高さで横へ振る・斜め上・上は合わせ
+    for mv in ([(0, 800 * t) for t in ts], [(500 * t, 500 * t) for t in ts], [(800 * t, 30 * t) for t in ts]):
+        det = AwaseDetector(SessionConfig(), rest_angle=-0.167)
+        assert _feed_series(det, _mouse_series(mv)) is not None

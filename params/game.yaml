@@ -26,3 +26,8 @@ session:
   activity_step: 0.1
   # 竿を左右に振れる角の上限（構えた向きからの差の絶対値）[rad]
   yaw_limit: 0.8
+  # 左右の振りを合わせに数えるのは、竿が構えの高さ付近にあり（構えより sweep_rest_tolerance [rad] 以上下げていない）、
+  # 下げている最中（trigger_window 秒の中で sweep_drop_tolerance [rad] 以上下げた）でないときだけ。
+  # マウスを下へ動かす手に混じる左右のずれを横合わせと取らないため
+  sweep_rest_tolerance: 0.02
+  sweep_drop_tolerance: 0.03
