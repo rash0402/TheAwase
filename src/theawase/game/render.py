@@ -171,8 +171,11 @@ class FloatProfile:
 class FloatView:
     SCALE = 3600.0  # px/m（1 目盛り 10 mm = 36 px）
     WIDTH_EXAGGERATION = 1.0  # 横方向の誇張なし（実物の太さ）
-    WATERLINE_MIN = 0.78  # 水面の画面内高さ（上からの割合）。トップが長く出たときは下げて全体を入れる
-    WATERLINE_MAX = 0.95
+    WATERLINE_REST = 0.80  # 水面の画面内高さ（上からの割合）。ふだんはここ（トップ 12 目盛りまで動かさずに入る）
+    WATERLINE_LOW = 0.985  # 食い上げでトップが高く出たときは、ここまで水面を下げてトップの先を入れる
+    WATERLINE_HIGH = 0.55  # 消し込みでトップが沈んだときは、ここまで水面を上げて水中のウキを見せる
+    HEADROOM = 30  # トップの先の上の余白 px
+    GHOST_DEPTH = 0.05  # 水中のウキが見えなくなっていく深さの尺度 m（透明度の e 倍減衰）
 
     def __init__(self, rect: pygame.Rect, profile: FloatProfile):
         self.profile = profile
@@ -198,7 +201,7 @@ class FloatView:
             a = int(rng.uniform(8, 28))
             c = tuple(min(255, v + a) for v in SKY_BOTTOM)
             pygame.draw.line(self.bg, c, (x, y), (x + ln, y))
-        self.waterline_y = rect.top + int(rect.h * self.WATERLINE_MIN)
+        self.waterline_y = rect.top + int(rect.h * self.WATERLINE_REST)
         self._wl = float(self.waterline_y)
 
     def reset(self) -> None:
@@ -222,11 +225,19 @@ class FloatView:
             self.cam_x += (fx - self.cam_x) * 0.1
         half = 0.38 * self.rect.w / self.SCALE
         self.cam_x = min(max(self.cam_x, fx - half), fx + half)
-        # エサ落ちでトップが長く出たら、水面を画面の下へずらしてトップ全体を入れる
-        need = self.rect.top + max(snap.float_top[1], 0.0) * self.SCALE + 36
-        lo = self.rect.top + self.rect.h * self.WATERLINE_MIN
-        hi = self.rect.top + self.rect.h * self.WATERLINE_MAX
-        self._wl += (min(max(need, lo), hi) - self._wl) * 0.08
+        # 食い上げ・エサ落ちでトップが高く出たら水面を下げ、消し込みで沈んだら水面を上げて水中のウキを見せる。
+        # ふだんの範囲（トップ 12 目盛りまで）では水面は動かさない
+        h = self.rect.h
+        top_y = snap.float_top[1]
+        target = self.rect.top + h * self.WATERLINE_REST
+        if top_y > 0.0:
+            target = max(target, self.rect.top + top_y * self.SCALE + self.HEADROOM)
+        else:
+            target = min(target, self.rect.bottom - min(-top_y + 0.035, 0.10) * self.SCALE)
+        target = min(max(target, self.rect.top + h * self.WATERLINE_HIGH), self.rect.top + h * self.WATERLINE_LOW)
+        # 見切れそうなときは速く、戻るときはゆっくり
+        rate = 0.25 if (target - self._wl) * (self._wl - (self.rect.top + h * self.WATERLINE_REST)) >= 0 else 0.05
+        self._wl += (target - self._wl) * rate
         self.waterline_y = int(round(self._wl))
         cy = (self.waterline_y - self.rect.centery) / self.SCALE
         return Camera(self.rect, (self.cam_x, cy), self.SCALE)
@@ -240,6 +251,44 @@ class FloatView:
                 self._last_ripple_t = snap.t
         self._last_top, self._last_t = top, snap.t
         self.ripples = [r for r in self.ripples if snap.t - r[1] < 2.0 and snap.t >= r[1]]
+
+    def _draw_ghost(self, surf, cam: Camera, segs, nrm, top_y: float) -> None:
+        """水面下のウキ（トップと胴）を、水の色に寄せて深さとともに薄く・ぼかして描く。"""
+        if not segs:
+            return
+        fade = min(max((0.01 - top_y) / 0.01, 0.0), 1.0)  # トップの先が水面を割ったら現れる
+        polys = []
+        xs, ys = [], []
+        for s0, s1, p0, p1 in segs:
+            d = -0.5 * (p0[1] + p1[1])
+            a = 235.0 * fade * math.exp(-d / self.GHOST_DEPTH)
+            if a < 4:
+                continue
+            r0 = self.profile.radius(s0 + 1e-7) * 2.2  # 屈折とぼけで少し太く見える
+            r1 = self.profile.radius(s1 - 1e-7) * 2.2
+            c = self.profile.color(0.5 * (s0 + s1))
+            c = tuple(int(0.45 * v + 0.55 * w) for v, w in zip(c, (70, 110, 105)))
+            pts = [cam.w2s(*(p0 + nrm * r0)), cam.w2s(*(p1 + nrm * r1)), cam.w2s(*(p1 - nrm * r1)), cam.w2s(*(p0 - nrm * r0))]
+            polys.append((pts, (*c, int(a))))
+            xs += [x for x, _ in pts]
+            ys += [y for _, y in pts]
+        if not polys:
+            return
+        box = pygame.Rect(int(min(xs)) - 12, int(min(ys)) - 12, int(max(xs) - min(xs)) + 24, int(max(ys) - min(ys)) + 24)
+        box = box.clip(self.rect)
+        if box.w <= 0 or box.h <= 0:
+            return
+        g = pygame.Surface(box.size, pygame.SRCALPHA)
+        for pts, col in polys:
+            pygame.draw.polygon(g, col, [(x - box.left, y - box.top) for x, y in pts])
+        # ぼかし（縮小して戻す）と、水面のゆらぎによる横の揺れ
+        k = 2
+        small = pygame.transform.smoothscale(g, (max(1, box.w // k), max(1, box.h // k)))
+        g = pygame.transform.smoothscale(small, box.size)
+        t = self._last_t or 0.0
+        for row in range(0, box.h, 4):
+            dx = int(round(1.5 * math.sin(row * 0.09 + t * 2.4)))
+            surf.blit(g, (box.left + dx, box.top + row), pygame.Rect(0, row, box.w, 4))
 
     def draw(self, surf: pygame.Surface, snap: Snapshot, line_len: float | None = None) -> None:
         self._update_ripples(snap)
@@ -257,6 +306,8 @@ class FloatView:
         off = (-self.rect.left, -self.rect.top)
         bot = np.array(snap.float_bottom)
         topp = np.array(snap.float_top)
+        ghost_segs = []
+        nrm = np.array([-1.0, 0.0])
         axis = topp - bot
         L = float(np.linalg.norm(axis))
         if L > 1e-6:
@@ -273,6 +324,7 @@ class FloatView:
             if axis[1] > 1e-9 and bot[1] < 0.0 < topp[1]:
                 brk.add(-bot[1] / axis[1])
             pts_s = sorted(x for x in brk if 0.0 <= x <= L)
+            ghost_segs: list = []
             xs: list[float] = []
             ys: list[float] = []
             for s0, s1 in zip(pts_s[:-1], pts_s[1:]):
@@ -281,6 +333,7 @@ class FloatView:
                 p0 = bot + axis * s0
                 p1 = bot + axis * s1
                 if 0.5 * (p0[1] + p1[1]) <= 0.0:
+                    ghost_segs.append((s0, s1, p0, p1))
                     continue
                 ex = self.WIDTH_EXAGGERATION
                 r0 = self.profile.radius(s0 + 1e-7) * ex
@@ -302,6 +355,10 @@ class FloatView:
                 a = cam.w2s(*(hl0 + nrm * 0.0003))
                 b = cam.w2s(*(topp + nrm * 0.0003 - axis * 0.001))
                 pygame.draw.line(layer, (255, 255, 255, 90), (a[0] + off[0], a[1] + off[1]), (b[0] + off[0], b[1] + off[1]), 1)
+
+        # 消し込み: 沈んだウキが水中にうっすら見える（深いほど薄く・ぼやける）
+        if L > 1e-6 and topp[1] < 0.01:
+            self._draw_ghost(surf, cam, ghost_segs, nrm, topp[1])
 
         # 映り込み（上下反転・減光・少し縮める）
         if L > 1e-6 and xs:
@@ -468,13 +525,14 @@ class UnderwaterView:
         self.outline = _fish_outline(params.fish.length, params.fish.body_depth)
         self.tail = _tail(params.fish.length, params.fish.body_depth)
         self.artist = make_artist(params.fish.length, params.fish.body_depth)
+        self.closeup_artist = make_artist(params.fish.length, params.fish.body_depth)
         self._gape_range = {"gape_rest": params.suction.gape_rest, "gape_max": params.suction.gape_max}
         self._last = {}
 
     def set_rect(self, rect: pygame.Rect) -> None:
         self.rect = rect
         self.bg = vertical_gradient(rect.size, WATER_TOP, WATER_DEEP)
-        self.inset = pygame.Rect(rect.right - 230, rect.bottom - 230, 220, 220)
+        self.inset = pygame.Rect(rect.right - 262, rect.bottom - 262, 250, 250)
 
     def reset(self) -> None:
         self.center = None
@@ -570,6 +628,132 @@ class UnderwaterView:
         r_s = max(3, int(0.004 * cam.scale))
         pygame.draw.circle(surf, (110, 110, 120), [int(v) for v in cam.w2s(*sk)], r_s)
 
+    # ---- 口元の拡大図 ----
+    def _inset_bg(self) -> pygame.Surface:
+        if getattr(self, "_inset_cache", None) is None or self._inset_cache.get_size() != self.inset.size:
+            w, h = self.inset.size
+            bg = vertical_gradient((w, h), (34, 70, 74), (12, 30, 36))
+            # 周辺を少し暗く（のぞき窓の感じ）
+            vig = pygame.Surface((w, h), pygame.SRCALPHA)
+            for k in range(14):
+                a = int(9 * (k + 1))
+                pygame.draw.rect(vig, (0, 0, 0, a), pygame.Rect(0, 0, w, h).inflate(-2 * (14 - k), -2 * (14 - k)), 1,
+                                 border_radius=12)
+            bg.blit(vig, (0, 0))
+            self._inset_cache = bg
+        return self._inset_cache
+
+    def _bait_sprite(self, r: int) -> pygame.Surface:
+        """練りエサの玉: 陰影と粒の質感（乱数は固定）。"""
+        cache = self.__dict__.setdefault("_bait_cache", {})
+        sp = cache.get(r)
+        if sp is None:
+            d = 2 * r + 2
+            sp = pygame.Surface((d, d), pygame.SRCALPHA)
+            c = (r + 1, r + 1)
+            for k in range(r, 0, -1):  # 中心をずらした同心円で球の陰影
+                u = k / r
+                col = (int(150 + 85 * (1 - u) ** 0.7), int(122 + 80 * (1 - u) ** 0.7), int(76 + 60 * (1 - u) ** 0.7))
+                off = (1 - u) * r * 0.35
+                pygame.draw.circle(sp, col, (int(c[0] - off), int(c[1] - off)), k)
+            rng = np.random.default_rng(r)
+            for _ in range(int(r * r * 0.25)):
+                ang, rad = rng.uniform(0, 2 * math.pi), r * math.sqrt(rng.uniform(0, 0.85))
+                x, y = c[0] + rad * math.cos(ang), c[1] + rad * math.sin(ang)
+                tone = rng.uniform(-30, 30)
+                col = tuple(int(max(0, min(255, v + tone))) for v in (215, 186, 128))
+                pygame.draw.circle(sp, col, (int(x), int(y)), max(1, int(r * rng.uniform(0.04, 0.1))))
+            # 輪郭をなじませる
+            pygame.draw.circle(sp, (120, 96, 60, 110), c, r, max(1, r // 12))
+            cache[r] = sp
+        return sp
+
+    def _draw_hook(self, surf, cam: Camera, pos, axis, params) -> None:
+        """ハリ（軸・腰・ハリ先）を実寸で。axis はハリスの向き（チモト → ハリ先側）。"""
+        u = np.asarray(axis, float)
+        u = u / max(np.linalg.norm(u), 1e-9)
+        n = np.array([-u[1], u[0]])
+        L, gap = params.hook.shank_length, params.hook.gap
+        p = np.asarray(pos, float)
+        eye = p - u * 0.5 * L
+        bend_c = p + u * (0.5 * L - 0.5 * gap) + n * 0.5 * gap
+        pts = [eye, p + u * (0.5 * L - 0.5 * gap)]
+        for k in range(1, 13):
+            a = math.pi * k / 12
+            pts.append(bend_c + 0.5 * gap * (-math.cos(a) * n + math.sin(a) * u))
+        pts.append(pts[-1] - u * 0.45 * gap)
+        sp = [cam.w2s(*q) for q in pts]
+        w = max(1, int(0.0006 * cam.scale))
+        pygame.draw.lines(surf, (70, 72, 80), False, sp, w + 2)
+        pygame.draw.lines(surf, (196, 200, 210), False, sp, w)
+        pygame.draw.circle(surf, (196, 200, 210), [int(v) for v in cam.w2s(*eye)], w + 1, 1)
+
+    @staticmethod
+    def _bait_pos(b, snap: Snapshot):
+        """拡大図でのエサ・ハリの位置。口の中や掛かりのときは、その魚の口元に置く。"""
+        if b.holder is not None and b.state in ("in_mouth", "hooked", "foul"):
+            for f in snap.fish:
+                if f.name == b.holder:
+                    e = np.array([math.cos(f.psi), math.sin(f.psi)])
+                    return tuple(np.array(f.mouth) - e * (0.003 if b.state != "foul" else 0.03))
+        return b.pos
+
+    def _draw_closeup(self, surf, icam: Camera, snap: Snapshot, world, main_scale: float) -> None:
+        box = self.inset
+        surf.set_clip(box)
+        surf.blit(self._inset_bg(), box)
+        self._draw_particles(surf, icam, snap, 2)
+        sk = np.array(snap.sinker)
+        for b in snap.baits:
+            if world.harisu[b.name].broken:
+                continue
+            bpos = self._bait_pos(b, snap)
+            pts = sag_points(sk, bpos, world.harisu[b.name].rest_length, gravity_dir=(0.6, -0.8))
+            pygame.draw.aalines(surf, (225, 235, 235), False, [icam.w2s(*q) for q in pts])
+            axis = np.array(bpos) - np.array(pts[-4])
+            buried = b.bait_diameter > 0 and b.state in ("free", "in_mouth")
+            if not buried:
+                self._draw_hook(surf, icam, bpos, axis, world.params)
+        for f in snap.fish:
+            if hasattr(self.closeup_artist, "draw_closeup"):
+                self.closeup_artist.draw_closeup(surf, box, icam.w2s(*f.mouth), f.psi, icam.scale, snap.t,
+                                                 state=f.state, gape=f.gape, **self._gape_range)
+            else:
+                self._draw_fish(surf, icam, f)
+            if f.flow_speed > 0.01:  # 吸い込み流（口へ向かう細い筋）
+                e = np.array([math.cos(f.psi), math.sin(f.psi)])
+                n = np.array([-e[1], e[0]])
+                m = np.array(f.mouth)
+                for k in (-1, 0, 1):
+                    q0 = icam.w2s(*(m + e * 0.012 + n * 0.004 * k))
+                    q1 = icam.w2s(*(m + e * 0.002 + n * 0.0015 * k))
+                    pygame.draw.aaline(surf, (150, 215, 240), q0, q1)
+        for b in snap.baits:  # エサは魚の口に入っていても見えるよう手前に（口の中は少し暗く）
+            if world.harisu[b.name].broken or not (b.bait_diameter > 0 and b.state in ("free", "in_mouth")):
+                continue
+            bp = icam.w2s(*self._bait_pos(b, snap))
+            r = max(3, int(0.5 * b.bait_diameter * icam.scale))
+            if r > 120:
+                continue
+            sp = self._bait_sprite(r)
+            if b.state == "in_mouth":
+                sp = sp.copy()
+                sp.set_alpha(150)
+            surf.blit(sp, sp.get_rect(center=(int(bp[0]), int(bp[1]))))
+        surf.set_clip(self.rect)
+        pygame.draw.rect(surf, (8, 16, 20), box.inflate(4, 4), 3, border_radius=12)
+        pygame.draw.rect(surf, (170, 196, 192), box.inflate(2, 2), 1, border_radius=11)
+        mag = icam.scale / max(main_scale, 1e-6)
+        text(surf, f"口元 拡大 ×{mag:.0f}", (box.left + 10, box.top + 8), 12, (200, 214, 210))
+        # 目盛り: 1 cm
+        sb = int(0.01 * icam.scale)
+        if 10 < sb < box.w - 40:
+            x1, y1 = box.right - 12, box.bottom - 12
+            pygame.draw.line(surf, (200, 214, 210), (x1 - sb, y1), (x1, y1), 1)
+            pygame.draw.line(surf, (200, 214, 210), (x1 - sb, y1 - 3), (x1 - sb, y1 + 3), 1)
+            pygame.draw.line(surf, (200, 214, 210), (x1, y1 - 3), (x1, y1 + 3), 1)
+            text(surf, "1 cm", (x1 - sb / 2, y1 - 5), 11, (200, 214, 210), anchor="midbottom")
+
     def draw(self, surf: pygame.Surface, snap: Snapshot, world) -> None:
         cam = self._cam(snap)
         surf.set_clip(self.rect)
@@ -606,24 +790,16 @@ class UnderwaterView:
             text(surf, f.state, (hx, hy), 14, STATE_COLOR.get(f.state, TEXT), anchor="midbottom")
 
         # 口元の拡大図
-        target = np.array(lower.pos)
+        target = np.array(self._bait_pos(lower, snap))
         isc = self.INSET_SCALE
         if snap.fish:
             mouth = np.array(snap.fish[0].mouth)
             dist = math.hypot(*(mouth - target))
             if dist < 0.15:  # 魚が近いときは口とエサの両方が入るように
                 target = 0.5 * (target + mouth)
-                isc = min(self.INSET_SCALE, max(1200.0, 0.75 * self.inset.w / max(dist, 1e-6)))
+                isc = min(self.INSET_SCALE, max(1200.0, 0.5 * self.inset.w / max(dist, 1e-6)))
         icam = Camera(self.inset, tuple(target), isc)
-        surf.set_clip(self.inset)
-        surf.fill((20, 44, 50), self.inset)
-        self._draw_particles(surf, icam, snap, 2)
-        self._draw_tackle(surf, icam, snap, world, 1.0)
-        for f in snap.fish:
-            self._draw_fish(surf, icam, f)
-        surf.set_clip(self.rect)
-        pygame.draw.rect(surf, (150, 180, 180), self.inset, 1)
-        text(surf, "口元 拡大", (self.inset.left + 6, self.inset.top + 4), 12, SUBTEXT)
+        self._draw_closeup(surf, icam, snap, world, cam.scale)
 
         # 物理状態の文字表示
         x0, y0 = self.rect.left + 10, self.rect.top + 8
@@ -671,7 +847,7 @@ class CatchShow:
 
     T_SURFACE = 1.3  # 浮き始め
     T_BREAK = 2.3  # 水面に出る
-    T_NET = 3.4  # 玉網が寄る
+    T_NET = 3.1  # 玉網が寄る
 
     def __init__(self, params, t0: float, count: int, seed: int = 0):
         self.t0 = t0
@@ -689,42 +865,125 @@ class CatchShow:
         c, s = math.cos(tilt), math.sin(tilt)
         return [(cx + sc * (-x * c - y * s), cy - sc * (-x * s + y * c)) for x, y in pts]  # 頭が左
 
+    T_SCOOP = 4.3  # 網が魚の下に入りきる
+    T_LIFT = 4.7  # 網ごと持ち上げる
+    T_UP = 5.6  # 持ち上げ終わり
+
+    @staticmethod
+    def _smooth(x: float) -> float:
+        x = max(0.0, min(1.0, x))
+        return x * x * (3.0 - 2.0 * x)
+
+    def _net_geometry(self, cx: float, rim_y: float, sc: float, bag_k: float):
+        """玉網の枠（遠近で潰れた楕円）と袋の網目の線分。bag_k は袋の垂れ具合（1: 水中で開く, 0.6: 持ち上げて縮む）。"""
+        wr = self.length * sc * 1.25
+        hr = wr * 0.2
+        depth = wr * 0.62 * bag_k
+        rim = pygame.Rect(0, 0, int(wr), int(hr))
+        rim.center = (int(cx), int(rim_y))
+        bottom = (cx + wr * 0.04, rim_y + depth)
+        meridians = []
+        for i in range(17):
+            a = math.pi * i / 16.0  # 枠の手前側（下半分）を左から右へ
+            px = cx - 0.5 * wr * math.cos(a)
+            py = rim_y + 0.5 * hr * math.sin(a)
+            pts = []
+            for k in range(9):
+                u = k / 8.0
+                # 枠の点から袋の底へ、ふくらみを持たせた二次曲線
+                bx = (1 - u) ** 2 * px + 2 * (1 - u) * u * (cx + (px - cx) * 0.95) + u * u * bottom[0]
+                by = (1 - u) ** 2 * py + 2 * (1 - u) * u * (rim_y + depth * 0.75) + u * u * bottom[1]
+                pts.append((bx, by))
+            meridians.append(pts)
+        rings = []
+        for k in range(1, 8):
+            u = k / 8.0
+            rings.append([m[int(round(u * 8))] for m in meridians])
+        return rim, meridians, rings, bottom
+
+    def _draw_net(self, layer: pygame.Surface, off, cx: float, rim_y: float, sc: float, bag_k: float,
+                  part: str) -> None:
+        rim, meridians, rings, bottom = self._net_geometry(cx, rim_y, sc, bag_k)
+        rim = rim.move(off)
+        mv = lambda pts: [(x + off[0], y + off[1]) for x, y in pts]  # noqa: E731
+        if part == "back":
+            # 袋の奥側（薄く）と枠の奥側
+            for m in meridians[::2]:
+                pygame.draw.aalines(layer, (200, 208, 200, 60), False, mv(m))
+            pygame.draw.arc(layer, (60, 38, 22), rim, 0.0, math.pi, 6)
+            pygame.draw.arc(layer, (128, 86, 48), rim, 0.0, math.pi, 3)
+            return
+        # 袋の手前側の網目（菱目）と枠の手前側、柄
+        for m in meridians:
+            pygame.draw.aalines(layer, (226, 232, 226, 120), False, mv(m))
+        for r in rings:
+            pygame.draw.aalines(layer, (226, 232, 226, 105), False, mv(r))
+        pygame.draw.arc(layer, (52, 32, 18), rim, math.pi, 2 * math.pi, 7)
+        pygame.draw.arc(layer, (150, 102, 58), rim, math.pi, 2 * math.pi, 4)
+        pygame.draw.arc(layer, (214, 172, 120), rim.inflate(-4, -2), math.pi * 1.15, math.pi * 1.55, 1)
+        # 柄: 枠の左手前から画面の左下（釣り人の手元）へ
+        j = (rim.left + rim.w * 0.08, rim.centery + rim.h * 0.38)
+        far = (j[0] - layer.get_width() * 0.75, j[1] + layer.get_height() * 0.9)
+        d = (far[0] - j[0], far[1] - j[1])
+        ln = math.hypot(*d)
+        nx, ny = -d[1] / ln, d[0] / ln
+        poly = [(j[0] + nx * 3, j[1] + ny * 3), (far[0] + nx * 8, far[1] + ny * 8),
+                (far[0] - nx * 8, far[1] - ny * 8), (j[0] - nx * 3, j[1] - ny * 3)]
+        pygame.draw.polygon(layer, (44, 28, 18), poly)
+        pygame.draw.line(layer, (150, 108, 64), (j[0] + nx * 1.5, j[1] + ny * 1.5), (far[0] + nx * 4, far[1] + ny * 4), 2)
+        pygame.draw.circle(layer, (190, 160, 90), (int(j[0]), int(j[1])), 5)
+        pygame.draw.circle(layer, (90, 70, 40), (int(j[0]), int(j[1])), 5, 1)
+
     def draw(self, surf: pygame.Surface, rect: pygame.Rect, waterline: int, t: float) -> None:
         tau = t - self.t0
         if tau < 0:
             return
-        sc = min(rect.w * 0.55 / self.length, 1300.0)
+        sc = min(rect.w * 0.5 / self.length, 1300.0)
         cx = rect.centerx
         depth = self.outline and max(y for _, y in self.outline) * sc
-        # 浮上: 水中から水面へ、その後は水面でゆらゆら
         if tau < self.T_SURFACE:
             return self._draw_text(surf, rect, tau)
+        # 浮上: 水中から水面へ。水面では背と頭だけを出して横たわり、空気を吸う
         u = min((tau - self.T_SURFACE) / (self.T_BREAK - self.T_SURFACE), 1.0)
         ease = 1.0 - (1.0 - u) ** 3
-        cy = waterline + depth * 2.6 * (1.0 - ease) + depth * 0.15
-        bob = math.sin(tau * 3.1) * 3.0 if u >= 1.0 else 0.0
-        tilt = 0.08 * math.sin(tau * 2.3)
-        x_off = 0.0
-        if tau > self.T_NET:
-            k = min((tau - self.T_NET) / 1.2, 1.0)
-            x_off = -k * rect.w * 0.08
-        cxf = cx + x_off
+        cy = waterline + depth * 2.6 * (1.0 - ease) + depth * 0.3
+        bob = math.sin(tau * 3.1) * 2.5 if u >= 1.0 else 0.0
+        tilt = 0.1 + 0.05 * math.sin(tau * 2.3)  # 頭を少し上げる
+        # 網: 左手前から水面を滑ってきて魚の下へ入り、持ち上げる
+        net_on = tau > self.T_NET
+        k_in = self._smooth((tau - self.T_NET) / (self.T_SCOOP - self.T_NET))
+        k_up = self._smooth((tau - self.T_LIFT) / (self.T_UP - self.T_LIFT))
+        # 網は手前で構えて止め、魚を頭から寄せて入れる（口を水面に出して空気を吸わせてから。入門記事の手順）
+        k_net = self._smooth((tau - self.T_NET) / (0.55 * (self.T_SCOOP - self.T_NET)))
+        k_fish = self._smooth((tau - self.T_NET - 0.35 * (self.T_SCOOP - self.T_NET)) / (0.65 * (self.T_SCOOP - self.T_NET)))
+        net_stop = cx - rect.w * 0.14
+        net_cx = rect.left - rect.w * 0.25 + k_net * (net_stop - rect.left + rect.w * 0.25)
+        rim_y = waterline + 4 - k_up * depth * 2.4
+        cxf = cx + k_fish * (net_stop + rect.w * 0.03 - cx)
+        if net_on and k_up > 0:
+            cy = cy + (rim_y + depth * 1.05 - cy) * k_up  # 網の中に収まって持ち上がる
+            tilt = tilt + 0.22 * k_up
+            bob = bob * (1 - k_up)
         layer = pygame.Surface(rect.size, pygame.SRCALPHA)
-        # 頭を左にして水面に横たわる（空気を吸って口を少し開ける）
+        off = (-rect.left, -rect.top)
+        bag_k = 1.0 - 0.35 * k_up
+        if net_on:
+            self._draw_net(layer, off, net_cx, rim_y, sc, bag_k, "back")
         self.artist.draw(layer, (cxf - rect.left, cy + bob - rect.top), math.pi - tilt, sc, tau,
-                         swim=0.8 if u < 1.0 else 0.35, state="回遊",
+                         swim=(0.8 if u < 1.0 else 0.35) + 0.6 * k_up, state="回遊",
                          gape=self.gape_rest + (self.gape_max - self.gape_rest) * 0.3 * (1 + math.sin(tau * 4.0)) / 2,
                          gape_rest=self.gape_rest, gape_max=self.gape_max)
+        if net_on:
+            self._draw_net(layer, off, net_cx, rim_y, sc, bag_k, "front")
         # 水面より下は水の色を重ねて沈んで見せる
         wl = waterline - rect.top
         under = pygame.Rect(0, wl, rect.w, rect.h - wl)
         if under.h > 0:
             layer.subsurface(under).fill((120, 160, 150, 150), special_flags=pygame.BLEND_RGBA_MULT)
         surf.blit(layer, rect)
-        # 水面の線（魚の前後）
         pygame.draw.line(surf, (205, 225, 220), (rect.left, waterline), (rect.right, waterline), 1)
 
-        # しぶき
+        # しぶき（水面に出た瞬間）
         if tau >= self.T_BREAK:
             k = tau - self.T_BREAK
             for vx, vy, life in self.drops:
@@ -736,22 +995,25 @@ class CatchShow:
                     continue
                 a = int(220 * (1.0 - k / life))
                 pygame.draw.circle(surf, (225, 240, 240), (int(x), int(y)), 2 if a > 100 else 1)
-
-        # 玉網
-        if tau > self.T_NET:
-            k = min((tau - self.T_NET) / 1.2, 1.0)
-            nx = rect.left - rect.w * 0.3 + k * (cxf - rect.left + rect.w * 0.05)
-            ny = waterline + 6
-            ring = pygame.Rect(0, 0, int(self.length * sc * 1.25), int(self.length * sc * 0.28))
-            ring.center = (int(nx), int(ny))
-            net = pygame.Surface(rect.size, pygame.SRCALPHA)
-            rr = ring.move(-rect.left, -rect.top)
-            for i in range(1, 9):
-                xx = rr.left + rr.w * i / 9
-                pygame.draw.line(net, (210, 210, 200, 70), (xx, rr.centery), (rr.centerx + (xx - rr.centerx) * 0.4, rr.bottom + rr.h * 1.2), 1)
-            surf.blit(net, rect)
-            pygame.draw.ellipse(surf, (170, 120, 60), ring, 3)
-            pygame.draw.line(surf, (150, 105, 55), (ring.left, ring.centery), (ring.left - rect.w * 0.6, ring.centery - rect.h * 0.35), 4)
+        # 持ち上げた網の袋から落ちる水
+        if net_on and k_up > 0.05:
+            _, _, _, bottom = self._net_geometry(net_cx, rim_y, sc, bag_k)
+            for i, (vx, vy, life) in enumerate(self.drops[:24]):
+                ph = (tau * (1.3 + 0.4 * life) + i * 0.37) % 1.0
+                x = bottom[0] + vx * depth * 0.9
+                y0 = bottom[1] - depth * 0.15 * abs(vy)
+                y = y0 + ph * ph * (waterline - y0)
+                if y < waterline:
+                    pygame.draw.line(surf, (215, 235, 240), (int(x), int(y)), (int(x), int(y + 4)), 1)
+        # 網が入るところの波紋
+        if net_on and k_up < 1.0:
+            rip = pygame.Surface(rect.size, pygame.SRCALPHA)
+            for j, grow in enumerate((0.0, 0.18)):
+                rr = int(self.length * sc * (0.68 + grow + 0.1 * math.sin(tau * 2.0 + j)) * (0.6 + 0.4 * k_net))
+                ring = pygame.Rect(0, 0, 2 * rr, max(4, rr // 7))
+                ring.center = (int(net_cx - rect.left), waterline + 2 - rect.top)
+                pygame.draw.ellipse(rip, (200, 222, 220, int(60 * (1 - k_up) * k_net / (1 + j))), ring, 1)
+            surf.blit(rip, rect)
         self._draw_text(surf, rect, tau)
 
     def _draw_text(self, surf: pygame.Surface, rect: pygame.Rect, tau: float) -> None:
