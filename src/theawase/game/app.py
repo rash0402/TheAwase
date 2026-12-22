@@ -131,7 +131,9 @@ class App:
         if not self.armed and not self._try_arm():
             return self.session.rest_angle, 0.0
         mx, my = pygame.mouse.get_pos()
-        self.pointer.track(dt, mx, my, self.session.yaw)
+        w, h = pygame.display.get_surface().get_size() if pygame.display.get_surface() else WINDOW
+        pinned = not pygame.mouse.get_focused() or my >= h - 2 or my <= 1 or mx <= 1 or mx >= w - 2
+        self.pointer.track(dt, mx, my, self.session.yaw, pinned)
         return self.session.rest_angle + self.pointer.angle(my), self.pointer.yaw(mx)
 
     def set_paused(self, paused: bool) -> None:

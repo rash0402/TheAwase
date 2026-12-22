@@ -809,7 +809,7 @@ class World:
         # 道糸の竿側は上側のウキゴム（足）に掛かる
         top_p, top_v = fl.point(self.main_attach_s), fl.point_velocity(self.main_attach_s)
         bot_p, bot_v = fl.bottom_point(), fl.point_velocity(0.0)
-        f_main, f_rod = self.main_line.prepare(top_p, top_v, rod_tip, rod_tip_v)
+        f_main, f_rod = self.main_line.prepare(top_p, top_v, rod_tip, rod_tip_v, h)
         fish_ext: dict[str, list] = {f.name: [] for f in self.fish}
         self._contact_used: set[str] = set()
         f_lower, f_lower_b = self._tether_force(self.lower_line, "_float_sinker", bot_p, bot_v, self.sinker.pos,
