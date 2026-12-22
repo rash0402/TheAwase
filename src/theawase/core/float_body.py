@@ -76,6 +76,14 @@ class FloatBody:
         prev = np.concatenate(([0.0], r2[:-1]))
         self.end_area_low = math.pi * np.abs(r2 - prev)
         self.end_area_top = math.pi * r2[-1]
+        rho = env.rho_w
+        self._rho_g_vol = rho * env.g * self.vol
+        self._d2 = 2.0 * self.r
+        self._d2ds = 2.0 * self.r * self.ds
+        self._wet_ds = 2.0 * math.pi * self.r * self.ds
+        self._am = p.added_mass_coeff_normal * rho * math.pi * self.r**2 * self.ds
+        self._s0c, self._s1c = self.s0 - self.s_com, self.s1 - self.s_com
+        self._arm2 = (self.s_mid - self.s_com) ** 2
         # 状態
         self.pos = np.zeros(3)  # 重心位置
         self.vel = np.zeros(3)
@@ -152,24 +160,26 @@ class FloatBody:
         e = self.e
         # スライス両端の y 座標
         cy = self.pos[1]
-        y0 = cy + (self.s0 - self.s_com) * e[1]
-        y1 = cy + (self.s1 - self.s_com) * e[1]
+        y0 = cy + self._s0c * e[1]
+        y1 = cy + self._s1c * e[1]
         ylo = np.minimum(y0, y1)
         yhi = np.maximum(y0, y1)
         span = yhi - ylo
-        with np.errstate(divide="ignore", invalid="ignore"):
-            f = np.where(span > 1e-12, (0.0 - ylo) / span, (ylo < 0.0).astype(float))
-        f = np.clip(f, 0.0, 1.0)
+        if span.min() > 1e-12:
+            f = (0.0 - ylo) / span
+        else:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                f = np.where(span > 1e-12, (0.0 - ylo) / span, (ylo < 0.0).astype(float))
+        f = np.minimum(np.maximum(f, 0.0), 1.0)
         # 浮心（水没部の中心）の弧長: 下側の端から f/2
         low_is_s0 = y0 <= y1
         s_c = np.where(low_is_s0, self.s0 + 0.5 * f * self.ds, self.s1 - 0.5 * f * self.ds)
-        rel = (s_c - self.s_com)[:, None] * e[None, :]  # 重心からの位置 (N,3)
 
         force = np.array([0.0, -self.mass * g, 0.0])
         torque = np.zeros(3)
 
         # 浮力
-        fb = rho * g * self.vol * f
+        fb = self._rho_g_vol * f
         self.buoyancy = float(fb.sum())
         self.submerged_volume = float((self.vol * f).sum())
         force[1] += self.buoyancy
@@ -190,19 +200,21 @@ class FloatBody:
             # 法線（円柱直交流）
             re_n = vn * 2.0 * self.r / nu
             cd = fluid.cylinder_cd(re_n)
-            fn = -0.5 * rho * cd * (2.0 * self.r * self.ds * f) * vn  # × vn_vec
+            fn = -0.5 * rho * cd * (self._d2ds * f) * vn  # × vn_vec
             # 法線抗力の回転への減衰係数 D = Σ c_i |v_n,i| r_i²（積分で陰的に使う。細いウキは慣性が小さく、
             # 速く傾くと陽的な抗力で角速度が毎刻み反転して発散するため）
-            rot_damp = float(np.sum(np.where(sub, -fn, 0.0) * (s_c - self.s_com) ** 2))
-            trans_damp = float(np.sum(np.where(sub, -fn, 0.0)))  # 軸に垂直な並進への減衰係数 [kg/s]
+            fn_wet = np.where(sub, -fn, 0.0)
+            rot_damp = float((fn_wet * lever ** 2).sum())
+            trans_damp = float(fn_wet.sum())  # 軸に垂直な並進への減衰係数 [kg/s]
             # 軸方向: 摩擦 + 肩の形状抗力
             l_sub = max(float((self.ds * f).sum()), 1e-3)
-            cf = fluid.flat_plate_cf(np.abs(va) * l_sub / nu)
-            fa = -0.5 * rho * cf * (2.0 * math.pi * self.r * self.ds * f) * np.abs(va) * va
-            fa += -0.5 * rho * p.end_drag_coeff * self.end_area_low * (f > 0.5) * np.abs(va) * va
+            cf = fluid.flat_plate_cf((ava := np.abs(va)) * l_sub / nu)
+            wet_a = self._wet_ds * f
+            fa = -0.5 * rho * cf * wet_a * ava * va
+            fa += -0.5 * rho * p.end_drag_coeff * self.end_area_low * (f > 0.5) * ava * va
             # 線形の側面減衰（濡れ面積あたり）。山邉ら（2007）がウキの応答から同定した c/A ≈ 2.35 N·s/m³。
             # 低速では Blasius の摩擦（速度の 1.5 乗）より大きく、なじみ・戻りの揺れを減衰させる
-            fa += -p.side_damping_per_area * (2.0 * math.pi * self.r * self.ds * f) * va
+            fa += -p.side_damping_per_area * wet_a * va
             fvec = fn[:, None] * vn_vec + fa[:, None] * e[None, :]
             fvec = np.where(sub[:, None], fvec, 0.0)
             force += fvec.sum(axis=0)
@@ -211,7 +223,7 @@ class FloatBody:
             if f[-1] >= 1.0:
                 fe = -0.5 * rho * p.end_drag_coeff * self.end_area_top * abs(va[-1]) * va[-1]
                 force += fe * e
-                torque += _cross(rel[-1], fe * e)
+                torque += _cross((s_c[-1] - self.s_com) * e, fe * e)
 
         # 喫水線: 表面張力と接触線摩擦
         s_wl = self.waterline_s()
@@ -236,7 +248,8 @@ class FloatBody:
             torque += _cross((s - self.s_com) * e, fv)
 
         # 付加質量・付加慣性
-        m_n = self.mass + float((p.added_mass_coeff_normal * rho * math.pi * self.r**2 * self.ds * f).sum())
+        am_f = self._am * f
+        m_n = self.mass + float(am_f.sum())
         m_a = self.mass + p.added_mass_ratio_axial * rho * self.submerged_volume
 
         # 喫水線の接触角ヒステリシス（メニスカスの不感帯）: 接触線を動かすには最大 F_h = γ·πd·Δcosθ の力が要る。
@@ -247,9 +260,7 @@ class FloatBody:
             f_fr = min(max(f_need, -wl_cap), wl_cap)
             force = force + f_fr * e
             torque += _cross(r_wl, f_fr * e)
-        i_eff = self.inertia + float(
-            (p.added_mass_coeff_normal * rho * math.pi * self.r**2 * self.ds * f * (self.s_mid - self.s_com) ** 2).sum()
-        )
+        i_eff = self.inertia + float((am_f * self._arm2).sum())
         fa_tot = float(force @ e)
         acc = fa_tot / m_a * e + (force - fa_tot * e) / m_n
         alpha = (torque - float(torque @ e) * e) / i_eff  # 軸まわりの自転は無視

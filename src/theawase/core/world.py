@@ -129,10 +129,17 @@ class Snapshot:
 _SEG_SAMPLES = np.array([0.0, 0.25, 0.5, 0.75, 1.0])  # 糸の区間の流速の標本点（端・1/4・中点・3/4・端）
 
 
+_SEG_COL = _SEG_SAMPLES[:, None]
+
+
+def _norm(v) -> float:
+    return math.sqrt(float(v @ v))
+
+
 def _clamp(v: np.ndarray, limit: float) -> tuple[np.ndarray, bool]:
-    if not np.all(np.isfinite(v)):
-        return np.zeros_like(v), True
     n = math.sqrt(float(v @ v))
+    if not math.isfinite(n):
+        return np.zeros_like(v), True
     if n > limit:
         return v * (limit / n), True
     return v, False
@@ -302,7 +309,7 @@ class World:
         for b in self.baits:
             if b.state is not BaitState.FREE or b.dissolve_rate <= 0.0:
                 continue
-            r = max(float(np.linalg.norm(pt - b.pos)), b.bait_radius, 1e-3)
+            r = max(_norm(pt - b.pos), b.bait_radius, 1e-3)
             q = b.bait_p.density * b.dissolve_rate * (1.0 - b.particle_fraction)
             c += q / (4.0 * math.pi * sp.diffusivity * r) * math.exp(-r / sp.decay_length)
         if self.groundbait is not None:
@@ -355,7 +362,15 @@ class World:
                 # 吸い込み流は魚の面の 2D で求め、点を魚の面へ射影して重ねる（口のそばでは面からのずれは小さい）
                 mouth, axis = b.mouth(), b.axis()
                 pl = f.plane
-                for i in range(n):
+                # 口から遠い（魚の面内の距離が到達距離を超える）点の流れは 0 なので呼ばない。
+                # reach() を持たない差し替えモデルでは全点を評価する
+                reach = getattr(f.suction, "reach", None)
+                rmax = 1.001 * reach() if reach is not None else math.inf
+                m3 = pl.point(mouth)
+                c_, s_ = pl.cs
+                rel = p3 - m3
+                far = (rel[:, 0] * c_ + rel[:, 2] * s_) ** 2 + rel[:, 1] ** 2 > rmax * rmax
+                for i in np.flatnonzero(~far):
                     u3[i] += pl.vec(f.suction.flow_at(pl.unpoint(p3[i]), mouth, axis))
         return u3 if dim == 3 else u3[:, :2]
 
@@ -363,12 +378,9 @@ class World:
         """流速勾配 J_ij = ∂u_i/∂x_j（中心差分）。pt の次元（2D/3D）で返す。"""
         pt = np.asarray(pt, float)
         dim = len(pt)
-        cols = []
-        for k in range(dim):
-            ek = np.zeros(dim)
-            ek[k] = eps
-            cols.append((self.water_velocity(pt + ek) - self.water_velocity(pt - ek)) / (2 * eps))
-        return np.column_stack(cols)
+        ek = eps * np.eye(dim)
+        u = self.water_velocity_many(np.concatenate((pt + ek, pt - ek)))
+        return ((u[:dim] - u[dim:]) / (2 * eps)).T
 
     def _attached_point(self, b: BaitHook) -> tuple[np.ndarray, np.ndarray]:
         f = b.holder
@@ -514,7 +526,7 @@ class World:
             u = getattr(self, "_seg_flow", {}).get(flow_key) if flow_key else None
             if u is None:
                 u = self.water_velocity_many(pa[None, :] + _SEG_SAMPLES[:, None] * d[None, :])
-            ua, ub = u[:3].mean(axis=0), u[2:].mean(axis=0)
+            ua, ub = (u[0] + u[1] + u[2]) / 3.0, (u[2] + u[3] + u[4]) / 3.0
         else:
             ua = ub = np.zeros(len(d))
         coef = -0.5 * env.rho_w * tether.diameter * 0.5 * ln
@@ -559,12 +571,20 @@ class World:
         fp = self.params.fish
         semi = cp.hull_scale * np.array([0.5 * fp.length, 0.5 * fp.body_depth, 0.5 * fp.body_width])
         n2 = np.array([-d2[1], d2[0], 0.0]) / max(math.hypot(d2[0], d2[1]), 1e-12)  # 区間に垂直な鉛直面内の向き
+        pax, pay, paz = pa.tolist()
+        dx_, dy_, dz_ = d2.tolist()
+        r_far2 = (1.001 * float(semi.max())) ** 2
         best = None
         grace = self.params.contact.release_grace
         for f in self.fish:
             beside = key is not None and self.t - self._released_at.get((key, f.name), -1e9) < grace
             b, pl = f.body, f.plane
             c3 = pl.point(b.pos)
+            cx, cy, cz = float(c3[0]) - pax, float(c3[1]) - pay, float(c3[2]) - paz
+            s_c = min(max((cx * dx_ + cy * dy_ + cz * dz_) / (seg * seg), 0.0), 1.0)
+            if (cx - s_c * dx_) ** 2 + (cy - s_c * dy_) ** 2 + (cz - s_c * dz_) ** 2 > r_far2:
+                self._beside.discard((key, f.name))  # 外接球にも届かない
+                continue
             e1, e2 = pl.vec(b.axis()), pl.vec(b.normal())
             e3 = np.array([e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]])
             E = np.vstack((e1, e2, e3)) / semi[:, None]
@@ -662,7 +682,7 @@ class World:
         cands = [b for b in self.baits if b.state is BaitState.FREE and b.has_bait]
         if not cands:
             return None
-        return min(cands, key=lambda b: float(np.linalg.norm(b.pos - mouth)))
+        return min(cands, key=lambda b: _norm(b.pos - mouth))
 
     def _guard(self, v, limit):
         if isinstance(v, np.ndarray):
@@ -689,7 +709,7 @@ class World:
                 mouth=f.body.mouth(), target=None if target is None else f.plane.unpoint(target.pos),
                 scent=self.scent_at(self.mouth3(f)), holding=f.held is not None, held_tension=held_t,
                 suction_busy=f.suction.busy, captured=f.held is not None, hooked=f.hooked, home=f.home,
-                target_speed=0.0 if target is None else float(np.linalg.norm(target.vel)),
+                target_speed=0.0 if target is None else _norm(target.vel),
                 groundbait=self.groundbait is not None,
                 nibble_particle=self.nibble_particle(f, target) if f.state_name == "品定め" else None,
             )
@@ -753,8 +773,12 @@ class World:
                 seg_ends[b.name] = (self.sinker.pos, b.pos)
         pts = [self.sinker.pos] + [b.pos for b in free]
         for pa, pb in seg_ends.values():
-            pts.extend(pa + s_ * (pb - pa) for s_ in _SEG_SAMPLES)
-        u_all = self.water_velocity_many(np.array(pts))
+            pts.extend(pa + _SEG_COL * (pb - pa))
+        n_near = len(pts)
+        with_line = self.sinking_line and self.params.line.tether_water_flow and self.fish and not self.main_line.broken
+        pa3 = np.array(pts)
+        u_all = self.water_velocity_many(np.concatenate((pa3, self.main_line.x)) if with_line else pa3)
+        u_line = u_all[n_near:] if with_line else None
         u_sinker = u_all[0]
         u_bait = {b.name: u_all[1 + i] for i, b in enumerate(free)}
         k = 1 + len(free)
@@ -851,7 +875,7 @@ class World:
 
         # 6) 積分
         alpha_rod = self.rod.angular_acceleration(f_rod)
-        self.main_line.integrate(h, self.water_velocity_many if (self.params.line.tether_water_flow and self.fish) else None)
+        self.main_line.integrate(h, (lambda _x: u_line) if u_line is not None else None)
         self.rod.integrate(self._guard(np.array(alpha_rod), lim_al), h)
 
         acc_f, alpha_f = fl.compute([(self.main_attach_s, f_main), (0.0, f_float_bottom)], h)
@@ -943,7 +967,7 @@ class World:
             for b in self.baits:
                 if b.state is not BaitState.FREE:
                     continue
-                if np.linalg.norm(b.vel) > bp.spook_speed and np.linalg.norm(b.pos - m) < bp.spook_radius:
+                if _norm(b.vel) > bp.spook_speed and _norm(b.pos - m) < bp.spook_radius:
                     self._alarm(f, "spooked")
                     break
 
@@ -954,7 +978,7 @@ class World:
             if self.groundbait is not None and b.particle_fraction > 0.0 and b.state is BaitState.FREE:
                 self.groundbait.release(b.dissolve_rate * b.particle_fraction * h, b.pos[:2], b.bait_radius)
         if self.groundbait is not None:
-            self.groundbait.step(h, self.fish, self.water_velocity)  # 粒子は x–y 面（2D の点で呼ぶ）
+            self.groundbait.step(h, self.fish, self.water_velocity_many)  # 粒子は x–y 面（2D の点で呼ぶ）
 
         # 9) 糸切れ
         for tether in (self.main_line, self.lower_line):

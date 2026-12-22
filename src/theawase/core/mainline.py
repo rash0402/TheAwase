@@ -17,6 +17,7 @@ import numpy as np
 
 from theawase.core.fluid import line_cd
 
+_EYE = np.eye(3)[None, :, :]
 RHO_AIR = 1.2  # kg/m^3（空中の質点の抗力にだけ使う）
 
 
@@ -56,6 +57,13 @@ class SinkingLine:
         self.v = np.zeros((n, 3))
         self._cache = None
         self.force_a = np.zeros(3)  # ウキ足に働く力 [N]
+        N = 3 * n
+        blk = np.arange(3)
+        r_, c_ = (np.arange(n)[:, None, None] * 3 + blk[None, :, None]), (np.arange(n)[:, None, None] * 3 + blk[None, None, :])
+        self._i_diag = r_ * N + c_
+        self._i_up = r_[:-1] * N + c_[1:]
+        self._i_lo = r_[1:] * N + c_[:-1]
+        self._A = np.zeros((N, N))
 
     # ------------------------------------------------------------------
     @property
@@ -83,7 +91,7 @@ class SinkingLine:
     # ------------------------------------------------------------------
     def _wet(self, y: np.ndarray) -> np.ndarray:
         """水中にある割合（水面の前後 1 mm でなめらかに切り替える）。"""
-        return np.clip(0.5 - y / 0.002, 0.0, 1.0)
+        return np.minimum(np.maximum(0.5 - y / 0.002, 0.0), 1.0)
 
     def prepare(self, pa: np.ndarray, va: np.ndarray, pb: np.ndarray, vb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """刻みの始めの状態で区間の張力を求め、ウキ足と竿先に働く力を返す。積分用に結果を保持する。"""
@@ -92,8 +100,8 @@ class SinkingLine:
             self._cache = None
             self.force_a = np.zeros(3)
             return np.zeros(3), np.zeros(3)
-        P = np.vstack((pa, self.x, pb))
-        V = np.vstack((va, self.v, vb))
+        P = np.concatenate((pa[None], self.x, pb[None]))
+        V = np.concatenate((va[None], self.v, vb[None]))
         d = P[1:] - P[:-1]
         ln = np.maximum(np.sqrt(np.einsum("ij,ij->i", d, d)), 1e-12)
         u = d / ln[:, None]
@@ -142,19 +150,19 @@ class SinkingLine:
         vperp = vr - vpar_s[:, None] * tan
         sp_perp = np.sqrt(np.einsum("ij,ij->i", vperp, vperp))
         if self.cd_a > 0.0:  # Re 依存（山邉ら 2005）
-            re = np.clip(sp_perp * self.diameter / self.nu, 1.0, 1.0e4)
+            re = np.minimum(np.maximum(sp_perp * self.diameter / self.nu, 1.0), 1.0e4)
             cd = line_cd(re, self.cd_a, self.cd_b, self.white_floor)  # 低 Re（沈降）は円柱の実測が下限
         else:
             cd = self.cd_n
         c_n = 0.5 * rho_f * cd * self.diameter * self.l0 * sp_perp + 1e-9
         c_t = 0.5 * rho_f * self.cf_t * math.pi * self.diameter * self.l0 * np.abs(vpar_s) + 1e-9
-        tt = np.einsum("ni,nj->nij", tan, tan)
-        eye = np.eye(3)[None, :, :]
+        tt = tan[:, :, None] * tan[:, None, :]
+        eye = _EYE
         C = c_n[:, None, None] * (eye - tt) + c_t[:, None, None] * tt
         f -= np.einsum("nij,nj->ni", C, vr)
 
         # 区間の剛性・減衰の行列（張っている区間のみ）
-        uu = np.einsum("ni,nj->nij", u, u)
+        uu = u[:, :, None] * u[:, None, :]
         taut = (ext > 0.0) & (T > 0.0)
         Kl = (self.k * uu + (T / ln)[:, None, None] * (eye - uu)) * taut[:, None, None]
         Dl = self.c_link * uu * taut[:, None, None]
@@ -169,13 +177,13 @@ class SinkingLine:
         rhs *= h
 
         # ブロック三重対角の行列を一度に組む（質点ごとのループは遅い）
-        A4 = np.zeros((n, 3, n, 3))
-        idx = np.arange(n)
-        A4[idx, :, idx, :] = m[:, None, None] * eye + h * C + G[:-1] + G[1:]
+        A = self._A  # ブロック三重対角の外は常に 0
+        flat = A.reshape(-1)
+        flat[self._i_diag] = m[:, None, None] * eye + h * C + G[:-1] + G[1:]
         if n > 1:
-            A4[idx[:-1], :, idx[1:], :] = -G[1:-1]
-            A4[idx[1:], :, idx[:-1], :] = -G[1:-1]
-        A = A4.reshape(3 * n, 3 * n)
+            off = -G[1:-1]
+            flat[self._i_up] = off
+            flat[self._i_lo] = off
         dv = np.linalg.solve(A, rhs.reshape(-1)).reshape(n, 3)
         self.v = v + dv
         self.x = x + h * self.v

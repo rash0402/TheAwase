@@ -90,3 +90,18 @@ def test_bara_lasts_between_recast_intervals():
             d_60 = b.bait_diameter
     assert d_60 > 0.5 * w.params.bait.diameter
     assert 120.0 < t < 180.0
+
+
+def test_water_velocity_is_added_once_with_two_fish():
+    """2 尾が同じ粒子の近くにいても、水の流れ（全部の魚の合計）は 1 回だけ足す（以前は尾数倍になっていた）。"""
+    from types import SimpleNamespace as NS
+
+    p = CoreParams().override({"groundbait": {"eddy_diffusivity": 0.0}})
+    gb = Groundbait(p.groundbait, p.env, np.random.default_rng(0))
+    gb.release(p.groundbait.parcel_volume, np.array([0.0, -0.5]), 0.0)
+    y0 = gb.positions()[0].copy()
+    ws = gb.w_s[gb.alive][0]
+    fish = [NS(body=NS(pos=np.array([0.01 * k, -0.5])), suction=NS(busy=False)) for k in range(2)]
+    dt = p.groundbait.update_interval
+    gb.step(dt, fish, lambda pts: np.tile([0.1, 0.0], (len(pts), 1)))
+    assert np.allclose((gb.positions()[0] - y0) / dt, [0.1, -ws])

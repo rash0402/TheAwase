@@ -19,6 +19,7 @@ C_D(Re) = a Re^b は道糸と同じ式（山邉ら 2005/2006）。付加質量�
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 import numpy as np
 
@@ -26,20 +27,28 @@ from theawase.core.fluid import line_cd
 from theawase.core.params import RodParams
 
 
+@lru_cache(maxsize=8)
 def _dir(e: float, a: float) -> np.ndarray:
-    """仰角 e・方位角 a（+x から +z へ）の単位ベクトル。"""
+    """仰角 e・方位角 a（+x から +z へ）の単位ベクトル（読むだけ。書き換えない）。"""
     ce = math.cos(e)
     return np.array([ce * math.cos(a), math.sin(e), ce * math.sin(a)])
 
 
+@lru_cache(maxsize=8)
 def _d_de(e: float, a: float) -> np.ndarray:
     se = math.sin(e)
     return np.array([-se * math.cos(a), math.cos(e), -se * math.sin(a)])
 
 
+@lru_cache(maxsize=8)
 def _d_da(e: float, a: float) -> np.ndarray:
     ce = math.cos(e)
     return np.array([-ce * math.sin(a), 0.0, ce * math.cos(a)])
+
+
+@lru_cache(maxsize=4)
+def _arange(n: int) -> np.ndarray:
+    return np.arange(n)
 
 
 class Rod:
@@ -159,7 +168,7 @@ class Rod:
             return 0.0, 0.0
         npts = max(int(self.p.water_drag_points), 1)
         ds = (self.radius - s0) / npts
-        s = s0 + (np.arange(npts) + 0.5) * ds
+        s = s0 + (_arange(npts) + 0.5) * ds
         db, da = _d_de(b, sa), _d_da(b, sa)
         v = self.hinge_velocity()[None, :] + s[:, None] * (self.beta_dot * db + self.psi_dot * da)[None, :]
         vn = v - (v @ e)[:, None] * e[None, :]  # 竿に垂直な速度
