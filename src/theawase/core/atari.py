@@ -231,7 +231,9 @@ class AtariLabeler:
             t - self._last.get(k, -1e9) >= th.refractory for k in ("tsun", "keshikomi", "kuiage", "muzu", "kizami")
         ):
             # ツン・ムズッの出だしや尾を拾わないよう、sawari_wait 秒のあいだ大きなアタリに育たないか待ってから確定する
-            if quiet and self._sawari_pending is None:
+            # 振れ幅を見る窓ごとツンの後 after_tsun 秒より後にあること（ツンからの戻りを数えない）
+            after = all(t - self._last.get(k, -1e9) >= th.after_tsun + th.sawari_window for k in ("tsun", "keshikomi"))
+            if after and self._sawari_pending is None:
                 self._sawari_pending = (t, h)
         if self._sawari_pending is not None:
             ts, hs_ = self._sawari_pending

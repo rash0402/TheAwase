@@ -138,9 +138,13 @@ def test_strike_reaches_hook_one_minute_after_cast():
     ウキが約 0.55 cm/s で手前へ寄り、45 s 以降は 6 シードとも掛からなかった（調査メモ §7.17）。
     """
     p = CoreParams().override({"hook": {"mu_point": MU}})
-    w = bite_ready_world(p, seed=0, settle=60.0)
-    sim = Simulator(w)
-    run_until(sim, lambda w: w.fish[0].suction.phase.value == "suction", 2.0)
-    run_until(sim, lambda w: False, 0.15)
-    t0 = awase(sim, D_ANGLE, SHARP)
-    assert classify_awase(w.events, t0, 0.6) == "hooked"
+    results = []
+    for seed in range(4):  # 1 シードの合否はハリの向きの偶然で変わるので、割合で見る（12 シードでは 8 回掛かり、空振り 0 回）
+        w = bite_ready_world(p, seed=seed, settle=60.0)
+        sim = Simulator(w)
+        run_until(sim, lambda w: w.fish[0].suction.phase.value == "suction", 2.0)
+        run_until(sim, lambda w: False, 0.15)
+        t0 = awase(sim, D_ANGLE, SHARP)
+        results.append(classify_awase(w.events, t0, 0.6))
+    assert "miss" not in results, results  # 力がハリに届かないと「空振り」になる
+    assert results.count("hooked") >= 2, results
