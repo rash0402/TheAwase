@@ -217,6 +217,13 @@ class FloatView:
             self.ripples.append([x, show.t0 + 0.12 * k, 1.0])
 
     def _cam(self, snap: Snapshot) -> Camera:
+        if self.show is not None and self.cam_x is not None:
+            # 取り込みの演出中は視点を動かさない。魚が走る間は水面を上げて水中のウキを見せ、魚が浮く前に戻す
+            frac = 0.6 if snap.t - self.show.t0 < self.show.T_SURFACE - self.show.T_FLOAT_UP else self.WATERLINE_REST
+            self._wl += (self.rect.top + self.rect.h * frac - self._wl) * 0.1
+            self.waterline_y = int(round(self._wl))
+            cy = (self.waterline_y - self.rect.centery) / self.SCALE
+            return Camera(self.rect, (self.cam_x, cy), self.SCALE)
         fx = snap.float_top[0]
         if self.cam_x is None:
             self.cam_x = fx
@@ -291,6 +298,10 @@ class FloatView:
             surf.blit(g, (box.left + dx, box.top + row), pygame.Rect(0, row, box.w, 4))
 
     def draw(self, surf: pygame.Surface, snap: Snapshot, line_len: float | None = None) -> None:
+        if self.show is not None:
+            # 取り込み中のウキは演出が動かす（魚に引かれて水中を走り、魚が浮くと道糸に引かれて水面から抜ける）
+            snap = self.show.float_snapshot(snap, self)
+            line_len = None
         self._update_ripples(snap)
         cam = self._cam(snap)
         surf.set_clip(self.rect)
@@ -419,7 +430,7 @@ class FloatView:
             if len(seg) >= 2:
                 pygame.draw.aalines(surf, (190, 200, 195), False, seg)
         if self.show is not None:
-            self.show.draw(surf, self.rect, wl, snap.t)
+            self.show.draw(surf, self.rect, wl, snap.t, cam=cam)
         surf.set_clip(None)
 
 
@@ -812,7 +823,7 @@ class UnderwaterView:
             st = {"free": "", "in_mouth": "口の中", "hooked": "掛かり", "foul": "スレ", "detached": "切れ"}.get(b.state, b.state)
             ph = f" {PHASE_TEXT.get(b.hook_phase, b.hook_phase)}" if b.hook_phase else ""
             esa = f"エサ {b.bait_diameter * 1000:.1f} mm" if b.bait_diameter > 0 else "エサなし"
-            lines.append(f"{label}: {esa}  ハリス {b.tension:.3f} N  {st}{ph}")
+            lines.append(f"{label}: {esa}  張力 {b.tension:.3f} N {st}{ph}")
         if snap.particles:
             lines.append(f"バラケ粒子 {len(snap.particles)} 個")
         for f in snap.fish:
@@ -934,7 +945,74 @@ class CatchShow:
         pygame.draw.circle(layer, (190, 160, 90), (int(j[0]), int(j[1])), 5)
         pygame.draw.circle(layer, (90, 70, 40), (int(j[0]), int(j[1])), 5, 1)
 
-    def draw(self, surf: pygame.Surface, rect: pygame.Rect, waterline: int, t: float) -> None:
+    # ---- 取り込み中のウキ ----
+    T_FLOAT_UP = 0.75  # 魚が見えるこの時間前からウキのトップが水面に出始める（ウキはハリよりタナの長さ上にある）
+    T_FLOAT_OUT = 0.45  # 魚が見える前のこの時間で、ウキは水面を滑って竿先の方へ画面から出る
+
+    def float_snapshot(self, snap: Snapshot, fv) -> Snapshot:
+        """演出中のウキの位置と傾き。
+
+        合わせの瞬間、ウキは魚に引かれて水中深くへ横倒しに引き込まれている（物理の最後の姿勢から始める）。
+        魚が走る間は水中で左右に振られ、浅くなると水中に透けて見える。魚が浮いてくると、ハリからタナの長さ
+        ぶん上にあるウキは道糸に引かれて先に水面を割り、竿先の方（左上）へ斜めに上がって画面から出る。
+        取り込みでは魚の口から竿先へ糸が伸びる（入門記事: 魚の口を水面に出して寄せ、空気を吸わせる）。
+        """
+        import dataclasses
+
+        tau = max(snap.t - self.t0, 0.0)
+        if not hasattr(self, "_fbase"):
+            top = np.array(snap.float_top, float)
+            bot = np.array(snap.float_bottom, float)
+            d = top - bot
+            L = float(np.linalg.norm(d))
+            tilt0 = math.atan2(d[0], d[1]) if L > 1e-9 else 0.0
+            cx = fv.cam_x if fv.cam_x is not None else top[0]
+            half = 0.3 * fv.rect.w / fv.SCALE
+            self._fbase = (min(max(top[0], cx - half), cx + half), min(top[1], 0.0), tilt0, L)
+        x0, y0, tilt0, L = self._fbase
+        t1 = self.T_SURFACE - self.T_FLOAT_UP
+
+        def run(tt: float):
+            """魚が走る間: 深い所から少し浅くなり、左右に振られる。横倒しに近い姿勢で引かれる。"""
+            k = self._smooth(tt / 0.4)
+            y_run = -0.015
+            y = y0 + (y_run - y0) * k + 0.006 * math.sin(4.3 * tt) * k
+            x = x0 + 0.04 * math.sin(1.9 * tt) * k
+            tilt = tilt0 + (0.6 + 0.3 * math.sin(1.9 * tt + 1.2) - tilt0) * k
+            return x, y, tilt
+
+        if tau < t1:
+            x, yt, tilt = run(tau)
+        else:
+            x1, y1, tilt1 = run(t1)
+            # 道糸に引かれてトップが水面を割り、竿先の方へ傾く。胴は水中のまま（拡大画面で胴が大写しにならない）
+            u = self._smooth((tau - t1) / 0.35)
+            yt = y1 + (0.09 - y1) * u
+            tilt = tilt1 + (-0.6 - tilt1) * u
+            # 魚が寄ってくると、ウキは水面を滑って竿先の方（左）へ画面から出ていく。ウキとハリの間はタナの長さ
+            # （約 1 m）あるので、魚が画面に浮いてくる前にウキは画面の外にある
+            v = self._smooth((tau - (self.T_SURFACE - self.T_FLOAT_OUT)) / self.T_FLOAT_OUT)
+            x = x1 - 0.32 * v
+        axis = np.array([math.sin(tilt), math.cos(tilt)])
+        top = np.array([x, yt])
+        bot = top - axis * L
+        self._float_bottom_world = bot
+        return dataclasses.replace(snap, float_top=tuple(top), float_bottom=tuple(bot), float_line_point=tuple(bot))
+
+    def _draw_line_to_fish(self, surf, rect, waterline, mouth, cam) -> None:
+        """魚の口から上（ウキ、さらに竿先）へ伸びる糸。"""
+        fb = getattr(self, "_float_bottom_world", None)
+        if cam is not None and fb is not None:
+            end = cam.w2s(*fb)
+        else:
+            end = (rect.left - rect.w * 0.1, rect.top - 20)
+        if not rect.collidepoint(end):  # ウキが画面の外へ抜けたら、竿先の方（左上）へ
+            end = (rect.left + rect.w * 0.12, rect.top - 4)
+        mid = ((mouth[0] + end[0]) / 2 - 6, (mouth[1] + end[1]) / 2)
+        pts = [mouth, mid, end]
+        pygame.draw.aalines(surf, (205, 215, 210), False, pts)
+
+    def draw(self, surf: pygame.Surface, rect: pygame.Rect, waterline: int, t: float, cam=None) -> None:
         tau = t - self.t0
         if tau < 0:
             return
@@ -982,6 +1060,9 @@ class CatchShow:
             layer.subsurface(under).fill((120, 160, 150, 150), special_flags=pygame.BLEND_RGBA_MULT)
         surf.blit(layer, rect)
         pygame.draw.line(surf, (205, 225, 220), (rect.left, waterline), (rect.right, waterline), 1)
+        psi = math.pi - tilt
+        mouth = (cxf + math.cos(psi) * 0.5 * self.length * sc, cy + bob - math.sin(psi) * 0.5 * self.length * sc)
+        self._draw_line_to_fish(surf, rect, waterline, mouth, cam)
 
         # しぶき（水面に出た瞬間）
         if tau >= self.T_BREAK:
