@@ -237,6 +237,7 @@ class World:
         self._yaw_rng = np.random.default_rng([p.sim.seed, 0x7A77])
         self._contact_rng = np.random.default_rng([p.sim.seed, 0xC0A7])  # 接触への反応（既存の乱数列を変えない）
         self._released_at: dict[tuple[str, str], float] = {}  # (エサ, 魚) → 口から離した時刻
+        self._beside: set[tuple[str, str]] = set()  # (糸, 魚): すでに体の脇にある糸（いったん離れるまで接触にしない）
         self._touching: dict[tuple[str, str], tuple[float, float]] = {}  # (糸, 魚) → (触れ始めた時刻, 押しのけ量の最大)
         if with_fish:
             lower = self.baits[1]
@@ -364,6 +365,8 @@ class World:
         if b is None:
             return
         self._released_at[(b.name, f.name)] = self.t  # 吐いた直後のハリスは口から出ていく途中（接触にしない）
+        # 咥えられている間は他の魚との接触を解いていないので、いま重なっている体は脇にあるとみなす（離れれば自動で外れる）
+        self._beside.update((b.name, g.name) for g in self.fish)
         b.pos = np.array(pos, float)
         b.vel = np.array(vel, float)
         b._u_prev = None
@@ -488,10 +491,13 @@ class World:
         """糸の区間 pa→pb（竿の面）が魚体の楕円体を通るとき、糸が体の脇を回る点を返す（2.5D の接触）。
 
         魚体は自分の面の中の楕円体（半軸 = 体長/2・体高/2・体幅/2 × hull_scale、plane.py で 3D に置く）。
-        区間上で楕円体に最も深く入る点 P* を、竿の面の中で区間に垂直に、魚の中心と反対側へ楕円体の表面まで押し出した点 q を
-        糸が通るとみなす（摩擦なしの滑車）。魚の運動量は糸の張力より桁違いに大きいので、接触は糸の経路を決める
-        変位の拘束として扱う（調査レポート「ヘラブナのアタリとウキ挙動」§2.4）。
+        区間上で楕円体に最も深く入る点 P* を、竿の面の中で区間に垂直に、近い側の表面まで押し出した点 q を
+        糸が通るとみなす（摩擦なしの滑車）。近い側は楕円体の表面の外向きの法線で決める（触れた瞬間の押しのけ量は 0）。
+        魚が斜めを向くと断面の中心は魚の中心とずれるので、魚の中心から見た側で選ぶと糸が体の反対側へ瞬間移動する。
+        魚の運動量は糸の張力より桁違いに大きいので、接触は糸の経路を決める変位の拘束として扱う（調査レポート「ヘラブナのアタリとウキ挙動」§2.4）。
         端（エサ・オモリ）が体の中にあるとき（口元のエサなど）は口の扱いに任せて接触にしない。
+        端が体の中にある間や吐いた直後（release_grace）に体と重なった糸は、体の脇（面の手前か奥）を通っている。
+        その扱いが終わった瞬間に押し出すと糸が数 mm 瞬間移動してハリスが急に張るので、いったん体から離れるまで接触にしない。
         戻り値: (q, 魚, q の速度, 押しのけ量 λ, 吻端からの位置の比 ξ) または None
         """
         cp = self.params.contact
@@ -507,8 +513,7 @@ class World:
         best = None
         grace = self.params.contact.release_grace
         for f in self.fish:
-            if key is not None and self.t - self._released_at.get((key, f.name), -1e9) < grace:
-                continue
+            beside = key is not None and self.t - self._released_at.get((key, f.name), -1e9) < grace
             b, pl = f.body, f.plane
             c3 = pl.point(b.pos)
             e1, e2 = pl.vec(b.axis()), pl.vec(b.normal())
@@ -516,18 +521,26 @@ class World:
             q0 = E @ (rod3(pa) - c3)
             qd = E @ rod3(d2)
             if float(q0 @ q0) > (1.0 + math.sqrt(float(qd @ qd))) ** 2:
+                self._beside.discard((key, f.name))
                 continue
             q1 = q0 + qd
             if float(q0 @ q0) < 1.0 or float(q1 @ q1) < 1.0:
-                continue  # 端が体の中（口元のエサなど）。口の扱いに任せる
+                beside = True  # 端が体の中（口元のエサなど）。口の扱いに任せる
             s_star = min(max(-float(q0 @ qd) / max(float(qd @ qd), 1e-18), 0.0), 1.0)
             qs = q0 + s_star * qd
             rho2 = float(qs @ qs)
             if rho2 >= 1.0:
+                self._beside.discard((key, f.name))
+                continue
+            if beside and key is not None:
+                self._beside.add((key, f.name))
+            if beside or (key, f.name) in self._beside:
                 continue
             p_star = pa + s_star * d2
-            nn = n2 if float((p_star - c3[:2]) @ n2) >= 0.0 else -n2
-            qn = E @ rod3(nn)
+            qn = E @ rod3(n2)
+            nn = n2
+            if float(qs @ qn) < 0.0:  # 正規化した座標で qs は区間に垂直なので、この符号が外向きの側になる
+                nn, qn = -n2, -qn
             A, B = float(qn @ qn), 2.0 * float(qs @ qn)
             lam = (-B + math.sqrt(B * B - 4.0 * A * (rho2 - 1.0))) / (2.0 * A)
             if best is None or lam > best[3]:

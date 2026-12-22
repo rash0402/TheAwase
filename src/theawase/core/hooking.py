@@ -214,20 +214,24 @@ class GeometricPunctureMouth:
         d_p = -math.cos(hp.point_angle) * e_s - math.sin(hp.point_angle) * e_n
         return delta, d_p
 
-    def inside_direction(self, eye: np.ndarray, t_hat_m: np.ndarray, gape: float, width: float) -> np.ndarray:
-        """口内でのハリスの向き t_in（文書 §5.2）。口裂の内側を通れなければ縁 q に巻きかかる。"""
+    def wrap_point(self, eye: np.ndarray, t_hat_m: np.ndarray, gape: float, width: float) -> np.ndarray | None:
+        """ハリスが口裂の縁に巻きかかる点 q（文書 §5.2）。口裂の内側をまっすぐ通れるなら None。"""
         a, b = 0.5 * gape, 0.5 * width
         if t_hat_m[0] > 1e-9:
             mu = -eye[0] / t_hat_m[0]
             c = eye + mu * t_hat_m
             if (c[1] / a) ** 2 + (c[2] / b) ** 2 < 1.0:
-                return _unit(t_hat_m)
+                return None
         d2, d3 = t_hat_m[1], t_hat_m[2]
         if math.hypot(d2, d3) < 1e-9:
             d2, d3 = 1.0, 0.0
         s = 1.0 / math.sqrt((d2 / a) ** 2 + (d3 / b) ** 2)
-        q = np.array([0.0, s * d2, s * d3])
-        return _unit(q - eye)
+        return np.array([0.0, s * d2, s * d3])
+
+    def inside_direction(self, eye: np.ndarray, t_hat_m: np.ndarray, gape: float, width: float) -> np.ndarray:
+        """口内でのハリスの向き t_in（文書 §5.2）。口裂の内側を通れなければ縁 q へ向かう。"""
+        q = self.wrap_point(eye, t_hat_m, gape, width)
+        return _unit(t_hat_m) if q is None else _unit(q - eye)
 
     def lip_threshold(self, gape: float, width: float) -> float:
         r_tip = 0.5 * self.p.hook.wire_diameter
@@ -294,6 +298,23 @@ class GeometricPunctureMouth:
     @staticmethod
     def ellipse_index(c: np.ndarray, gape: float, width: float) -> float:
         return (c[1] / (0.5 * gape)) ** 2 + (c[2] / (0.5 * width)) ** 2
+
+    def cavity_blocks(self, mc: "MouthContents", eye: np.ndarray, delta: np.ndarray) -> bool:
+        """奥へ戻るハリが目を eye へ動かすと、口腔の壁にさらに食い込むか。
+
+        口腔は半径 R_c・深さ L_c の筒（飲み込まれたハリは喉の先の swallow_target まで）。目とハリ先のうち深い方が
+        奥に、または目が側壁に突き当たる。もともと外側にある分（喉の奥でハリ先が後ろに出ているなど）は、深くなる動きだけを止める。
+        """
+        back = self.throat_depth()
+        if mc.in_throat:
+            back = max(back, self.swallow_target(mc.bait))
+        deep, deep_old = min(eye[0], eye[0] + delta[0]), min(mc.eye[0], mc.eye[0] + delta[0])
+        if deep < -back and deep < deep_old:
+            return True
+        if eye[0] >= 0.0:
+            return False
+        r, r_old = math.hypot(eye[1], eye[2]), math.hypot(mc.eye[1], mc.eye[2])
+        return r > self.p.suction.cavity_radius and r > r_old
 
     # ------------------------------------------------------------------
     def step(self, fish, mc: MouthContents, tether: Tether, sinker_pos: np.ndarray,
@@ -408,7 +429,9 @@ class GeometricPunctureMouth:
         e1, e2, e3, mouth, v_mouth = fr.e1, fr.e2, fr.e3, fr.mouth, fr.v_mouth
         sinker_pos, sinker_vel = rod3(sinker_pos), rod3(sinker_vel)
         g, w = suction.gape(), suction.mouth_width()
-        m_h = hp.mass + 0.5 * p.env.rho_w * (hp.mass / hp.density)
+        hook_volume = hp.mass / hp.density
+        m_h = hp.mass + 0.5 * p.env.rho_w * hook_volume
+        r_h = fluid.sphere_radius(hook_volume)
 
         n_sub = max(1, int(math.ceil(dt / p.sim.dt_strike - 1e-9)))
         h = dt / n_sub
@@ -430,29 +453,46 @@ class GeometricPunctureMouth:
         t_hat_m = np.array([t_hat @ e1, t_hat @ e2, t_hat @ e3])  # 左右成分も通す（3D の糸の向き）
         thr = p.throat
         x_t = self.throat_depth()
-        if mc.phase is HookPhase.SLIDING and thr.enabled and mc.eye[0] < -x_t:
-            # 目が喉の狭まりより奥: ハリスは狭まりのすき間を通る
-            mc.t_in = self.inside_direction(mc.eye + np.array([x_t, 0.0, 0.0]), t_hat_m, thr.slit_height, thr.slit_width)
-        elif mc.phase is HookPhase.SLIDING and mc.eye[0] < 0.0:
-            mc.t_in = self.inside_direction(mc.eye, t_hat_m, g, w)
+        q = None  # ハリスが折れ曲がる縁の点（口座標）
+        if mc.eye[0] < 0.0:
+            if thr.enabled and mc.eye[0] < -x_t:  # 目が喉の狭まりより奥: ハリスは狭まりのすき間を通る
+                off = np.array([x_t, 0.0, 0.0])
+                q = self.wrap_point(mc.eye + off, t_hat_m, thr.slit_height, thr.slit_width)
+                q = None if q is None else q - off
+            else:
+                q = self.wrap_point(mc.eye, t_hat_m, g, w)
+            if mc.phase is HookPhase.SLIDING:
+                mc.t_in = _unit(t_hat_m) if q is None else _unit(q - mc.eye)
         delta_off, d_p = self.point_offset(mc.t_in, mc.roll)
         tin_w = world_dir(mc.t_in)
-        # 糸は口裂の縁で折れ曲がっても摩擦なしで滑るので、t_in 方向の駆動は張力そのもの。
-        # 折れ曲がりの反力 T (t̂ − t_in) は口唇（魚体）が受ける
-        drive_proj = 1.0
-        bend = t_hat - tin_w if mc.eye[0] < 0.0 else np.zeros(3)
+        # 糸は縁 q で折れ曲がっても摩擦なしで滑る。張力は 目→q→オモリ の経路の長さで決める（目とオモリの直線距離を
+        # 使うと、目が q へ寄るほど糸が伸びることになり、張力が自分で増えてハリを弾き飛ばす）。
+        # ハリは t_in 方向だけに動くので、駆動は張力の t_in 成分。残りの反力は口唇（魚体）が受ける
+        q_w = None if q is None else world_of(q)
         f_bend_acc = np.zeros(3)
+        # ハリのまわりの水の、口に対する t_in 方向の速度（口内は口腔の流れ、口の外は静水）
+        u_w = -suction.cavity_flow() * float(mc.t_in[0]) if mc.eye[0] < 0.0 else -float(v_mouth @ tin_w)
 
         i = 0
         for i in range(n_sub):
             eye_w = world_of(mc.eye) + v_mouth * (i * h)
             eye_v = v_mouth + mc.lam_rate * tin_w
-            dvec = sinker_pos + sinker_vel * (i * h) - eye_w
-            d = math.sqrt(float(dvec @ dvec))
-            uvec = dvec / d if d > 1e-12 else t_hat
-            rate = float((sinker_vel - eye_v) @ uvec)
+            if q_w is None:
+                dvec = sinker_pos + sinker_vel * (i * h) - eye_w
+                d = math.sqrt(float(dvec @ dvec))
+                uvec = dvec / d if d > 1e-12 else t_hat
+                rate = float((sinker_vel - eye_v) @ uvec)
+                u_eye = uvec  # 目での糸の向き
+            else:
+                q_now = q_w + v_mouth * (i * h)
+                dvec, inner = sinker_pos + sinker_vel * (i * h) - q_now, q_now - eye_w
+                d_out, d_in = math.sqrt(float(dvec @ dvec)), math.sqrt(float(inner @ inner))
+                d = d_out + d_in
+                uvec = dvec / d_out if d_out > 1e-12 else t_hat
+                u_eye = inner / d_in if d_in > 1e-12 else tin_w
+                rate = float((sinker_vel - v_mouth) @ uvec) - mc.lam_rate * float(tin_w @ u_eye)
             t_mag = tether.tension_from(d, rate)
-            drive = t_mag * drive_proj
+            drive = t_mag * max(float(u_eye @ tin_w), 0.0)
             resist = 0.0
             if mc.phase in (HookPhase.DEFORM, HookPhase.CUTTING):
                 resist = mc.c_p * mc.f_t
@@ -460,13 +500,19 @@ class GeometricPunctureMouth:
             if mc.phase is HookPhase.CUTTING and mc.lam_rate <= 0.0 and drive * mc.c_p <= tp.cutting_force + tp.friction_per_depth * mc.z:
                 mc.lam_rate = 0.0
                 resist = drive
+            if mc.phase is HookPhase.SLIDING:  # 口の中を動くハリの水の抵抗（糸がたるめばこれで止まる）
+                v_rel = np.array([mc.lam_rate - u_w, 0.0])
+                resist = -float(fluid.sphere_drag(v_rel, r_h, p.env.rho_w, p.env.nu_w)[0])
             mc.lam_rate += (drive - resist) / m_h * h
             step = mc.lam_rate * h
+            if mc.phase is HookPhase.SLIDING and step < 0.0 and self.cavity_blocks(mc, mc.eye + step * mc.t_in, delta_off):
+                # 組織に跳ね返されて奥へ戻ったハリは口腔の壁で止まる（柔らかい組織なので跳ね返らない）
+                mc.lam_rate = step = 0.0
             pt_prev = mc.eye + delta_off
             mc.eye = mc.eye + step * mc.t_in
             pt = mc.eye + delta_off
             f_sink_acc += -t_mag * uvec
-            f_bend_acc += t_mag * bend
+            f_bend_acc += t_mag * uvec - drive * tin_w
             mc.peak_tension = max(mc.peak_tension, t_mag)
 
             if mc.phase is HookPhase.SLIDING:

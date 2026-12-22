@@ -56,11 +56,14 @@ def test_v7_timing_orders_outcomes():
             if r == "hooked" and any(e.kind == "hooked" and e.detail.get("site") == "throat" for e in w.events):
                 r = "throat"  # 飲み込んだ魚は長く咥えており、遅い合わせでは喉に掛かる（§7.21）
             res[label][r] += 1
+    # 適正だけは割合を見るので回数を増やす（10 回では 5〜7 回と揺れる。24 回では 2026-12-22 の修正の前後とも 15 回）
+    for seed in range(10, 24):
+        res["good"][_trial(seed, 0.15, SHARP)[0]] += 1
     n = len(seeds)
     # 早すぎでも稀に掛かる（2026-12-19 の姿勢制限後は 10 回中 2 回）。適正より明確に少なければよい
     assert res["early"]["hooked"] <= n // 4 and res["early"]["slipped"] >= n - 3
-    assert res["early"]["hooked"] < res["good"]["hooked"]
-    assert res["good"]["hooked"] >= n // 2 + 1
+    assert res["early"]["hooked"] / n < res["good"]["hooked"] / 24
+    assert res["good"]["hooked"] >= 24 // 2 + 1
     # 遅すぎ（1.5 s）は、飲み込んだ魚の喉掛かりを除けばほぼ空振り。刻み（咥えたまま長く処理する、2026-12-20 追加）で
     # 保持が延びた魚にはまだ口掛かりしうるので、口掛かりは 1 回まで許す（10 シード中 1 回、喉掛かりは 2 回）
     # 2026-12-22 にエサ落ち目盛りを実釣の目安（トップの付け根から 1/3）へ下げてオモリが重くなり、
@@ -95,7 +98,8 @@ def test_hooked_fish_and_tension_path():
 def test_v5_float_signal_magnitudes():
     """V5: サワリ（品定め中の揺れ）は数 mm、保持中のアタリは 1〜3 目盛りの桁。"""
     # バラケの粒子系は切る（1 s のなじみでは粒子が下バリまで届かず、サワリから食う経路が変わる。調査メモ §7.16）
-    w = bite_ready_world(CoreParams().override({"groundbait": {"enabled": False}}), seed=1)
+    w = bite_ready_world(CoreParams().override({"groundbait": {"enabled": False}}), seed=0)
+    # シード 1 は吸い込んだ 0.04 s 後にハリが抜けて保持にならない（以前は抜けたハリが口の中を跳ね回り、保持が 0.3 s 続いていた。§7.22）
     sim = Simulator(w)
     fish = w.fish[0]
     from theawase.core.fish.behavior import HeraState
