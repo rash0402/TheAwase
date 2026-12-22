@@ -203,3 +203,25 @@ def test_session_lowering_and_returning_is_not_awase():
     for k in range(20):
         s.update(dt, r + 0.02 * k, 0.015 * k)  # 斜め上へ素早く
     assert s.phase is not Phase.FISHING
+
+
+def test_float_view_camera_follows_without_jumps():
+    """ウキがゆっくり寄るとき（サワリ後の数 cm の寄り）、ウキの画面での位置が 1 フレームに 1 px 以上跳ばない。
+
+    以前は視点がずれの 1 割を一度に動かし、ずれが 2 cm を超えるたびに約 7 px（3600 px/m）跳んでいた。
+    """
+    from theawase.game.camera3d import follow_x
+
+    scale, dt = 3600.0, 1 / 60
+    cam, prev = 0.0, None
+    for k in range(int(12 / dt)):
+        fx = -0.03 * min(k * dt / 8.0, 1.0)  # 8 s で 3 cm 手前へ寄る
+        cam = follow_x(cam, fx, dt)
+        sx = (fx - cam) * scale
+        if prev is not None:
+            assert abs(sx - prev) < 1.0
+        prev = sx
+    # 大きく動けば最後はついていく（ずれは 2 cm の遊びまで戻る）
+    for _ in range(int(5 / dt)):
+        cam = follow_x(cam, -0.2, dt)
+    assert abs(-0.2 - cam) < 0.021

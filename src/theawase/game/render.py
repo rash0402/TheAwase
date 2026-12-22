@@ -16,7 +16,7 @@ import pygame
 
 from theawase.core.world import Snapshot
 from theawase.game import fonts
-from theawase.game.camera3d import PerspectiveCamera, yaw_text
+from theawase.game.camera3d import PerspectiveCamera, follow_x, yaw_text
 from theawase.game.fishart import make_artist
 
 # 色
@@ -185,6 +185,7 @@ class FloatView:
         self._last_t = None
         self._last_ripple_t = -1.0
         self.cam_x = None
+        self._cam_t = None
         self.show = None
         self._layer = None
         self._rip = None
@@ -209,6 +210,7 @@ class FloatView:
         self.ripples.clear()
         self._last_top = None
         self.cam_x = None
+        self._cam_t = None
         self.show = None
 
     def celebrate(self, show: "CatchShow", x: float) -> None:
@@ -228,9 +230,10 @@ class FloatView:
         fx = snap.float_top[0]
         if self.cam_x is None:
             self.cam_x = fx
-        # ウキが大きく動いたときだけ遅れてついていき、画面の外には出さない
-        if abs(fx - self.cam_x) > 0.02:
-            self.cam_x += (fx - self.cam_x) * 0.1
+        # ウキが大きく動いたときだけ、はみ出した分を時間でなめらかに詰め（跳ばない）、画面の外には出さない
+        dt_cam = 0.0 if self._cam_t is None else max(snap.t - self._cam_t, 0.0)
+        self._cam_t = snap.t
+        self.cam_x = follow_x(self.cam_x, fx, dt_cam)
         half = 0.38 * self.rect.w / self.SCALE
         self.cam_x = min(max(self.cam_x, fx - half), fx + half)
         # 食い上げ・エサ落ちでトップが高く出たら水面を下げ、消し込みで沈んだら水面を上げて水中のウキを見せる。
