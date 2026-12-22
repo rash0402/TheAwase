@@ -130,6 +130,7 @@ _SEG_SAMPLES = np.array([0.0, 0.25, 0.5, 0.75, 1.0])  # 糸の区間の流速の
 
 
 _SEG_COL = _SEG_SAMPLES[:, None]
+_SEG_WEIGHTS = np.array([1.0, 4.0, 2.0, 4.0, 1.0]) / 12.0  # 同じ 5 点での Simpson の重み
 
 
 def _norm(v) -> float:
@@ -256,6 +257,7 @@ class World:
         self._spook_until: dict[str, float] = {}
         self._yaw_rng = np.random.default_rng([p.sim.seed, 0x7A77])
         self._contact_rng = np.random.default_rng([p.sim.seed, 0xC0A7])  # 接触への反応（既存の乱数列を変えない）
+        self._line_damp: dict[str, tuple[float, np.ndarray]] = {}  # 糸 → (端の減衰係数, 糸の向き)、_morison
         self._released_at: dict[tuple[str, str], float] = {}  # (エサ, 魚) → 口から離した時刻
         self._beside: set[tuple[str, str]] = set()  # (糸, 魚): すでに体の脇にある糸（いったん離れるまで接触にしない）
         self._touching: dict[tuple[str, str], tuple[float, float]] = {}  # (糸, 魚) → (触れ始めた時刻, 押しのけ量の最大)
@@ -500,19 +502,24 @@ class World:
             if tether.broken:
                 continue
             mb = b.effective_mass() if b.state is BaitState.FREE else 1.0e3
+            if b.state is BaitState.FREE and not b.has_bait:
+                mb += tether.stiffness * dt * dt  # 裸のハリは糸の軸方向も陰的に解く（tackle.PointBody.acceleration）
             w2 = max(w2, tether.stiffness * (1.0 / m_s + 1.0 / mb))
         return max(1, int(math.ceil(math.sqrt(w2) * dt / self.params.sim.max_omega_dt)))
 
     def _morison(self, tether: Tether, va: np.ndarray, vb: np.ndarray, pa: np.ndarray, pb: np.ndarray,
                  flow_key: str | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """水中の糸区間の法線抗力（Morison 型）。区間の半分ずつを両端に持たせ、各端は自分の速度で抗力を受ける。
+        """水中の糸区間の法線抗力（Morison 型）を両端の力に直す。
 
-        区間の平均速度で求めて両端に等分すると、片端だけが速く動くとき（アワセでウキが引かれるなど）、
-        止まっている側の端まで逆向きに押されてしまう（糸はたるんでいれば押せない）。
+        まっすぐな糸の速度は両端の間で直線的に変わるので、区間上の位置 s（0〜1）での抗力の線密度 f(s) を
+        形状関数で配分する（仮想仕事の原理）: F_a = L∫(1−s) f ds, F_b = L∫ s f ds。
+        半区間がすべて端の速度で動くとみなすと、片端だけが動くとき動く端の抗力が約 1.8 倍になり、アワセの伝達が
+        約 30 ms 遅れていた（多リンクの糸との比較、調査メモ §7.25）。
 
         抗力は水に対する相対速度 v − u_w で求める（調査レポート「ヘラブナのアタリとウキ挙動」§2.3, §5-1）。
-        u_w は各端が受け持つ半区間の 3 点（端・1/4・中点）での魚の流れ（体の双極子流＋吸い込み流）の平均。
+        u_w は魚の流れ（体の双極子流＋吸い込み流）の 5 点の標本。水面より上の部分には働かない。
         C_D は糸径基準の Re で決める（line.tether_cd_re。道糸と同じ max(山邉らの式 a·Re^b, White の近似)、§5-2）。
+        flow_key を与えると、端 b の減衰係数（端 b の速度に対する、糸に垂直な成分）を self._line_damp に残す。
         """
         if max(len(va), len(vb), len(pa), len(pb)) == 3:
             va, vb, pa, pb = rod3(va), rod3(vb), rod3(pa), rod3(pb)
@@ -522,28 +529,26 @@ class World:
             return np.zeros(len(d)), np.zeros(len(d))
         t = d / ln
         L, env = self.params.line, self.params.env
+        v = va + _SEG_COL * (vb - va)
         if L.tether_water_flow and self.fish:
             u = getattr(self, "_seg_flow", {}).get(flow_key) if flow_key else None
             if u is None:
-                u = self.water_velocity_many(pa[None, :] + _SEG_SAMPLES[:, None] * d[None, :])
-            ua, ub = (u[0] + u[1] + u[2]) / 3.0, (u[2] + u[3] + u[4]) / 3.0
+                u = self.water_velocity_many(pa + _SEG_COL * d)
+            v = v - u
+        v = v - (v @ t)[:, None] * t
+        sp = np.sqrt(np.einsum("ij,ij->i", v, v))
+        if L.tether_cd_re and L.main_cd_coeff > 0.0:  # 道糸と同じ Re 依存の C_D（低 Re は White の下限）
+            re = np.minimum(np.maximum(sp * tether.diameter / env.nu_w, 1.0), 1.0e4)
+            cd = line_cd(re, L.main_cd_coeff, L.main_cd_exponent, L.main_cd_white_floor)
         else:
-            ua = ub = np.zeros(len(d))
-        coef = -0.5 * env.rho_w * tether.diameter * 0.5 * ln
-        re_dep = L.tether_cd_re and L.main_cd_coeff > 0.0
-
-        def drag(v, uw):
-            vr = v - uw
-            v_perp = vr - (vr @ t) * t
-            sp = math.sqrt(float(v_perp @ v_perp))
-            if re_dep:  # 道糸と同じ Re 依存の C_D（低 Re は White の下限）
-                re = min(max(sp * tether.diameter / env.nu_w, 1.0), 1.0e4)
-                cd = float(line_cd(re, L.main_cd_coeff, L.main_cd_exponent, L.main_cd_white_floor))
-            else:
-                cd = L.normal_drag_coeff
-            return coef * cd * sp * v_perp
-
-        return drag(va, ua), drag(vb, ub)
+            cd = L.normal_drag_coeff
+        c = 0.5 * env.rho_w * tether.diameter * ln * _SEG_WEIGHTS * cd * sp  # 標本点ごとの減衰係数 [kg/s]
+        if pa[1] > -0.001 or pb[1] > -0.001:  # 水面の前後 1 mm でなめらかに切り替える（mainline と同じ）
+            c = c * np.minimum(np.maximum(0.5 - (pa[1] + _SEG_SAMPLES * d[1]) / 0.002, 0.0), 1.0)
+        if flow_key is not None:
+            self._line_damp[flow_key] = (float(c @ _SEG_SAMPLES**2), t)
+        f = -c[:, None] * v
+        return (1.0 - _SEG_SAMPLES) @ f, _SEG_SAMPLES @ f
 
     def _contact_detour(self, pa: np.ndarray, pb: np.ndarray, key: str | None = None):
         """糸の区間 pa→pb（竿の面）が魚体の楕円体を通るとき、糸が体の脇を回る点を返す（2.5D の接触）。
@@ -764,6 +769,10 @@ class World:
             f.suction.step(h)
             f.body.protrusion = f.suction.protrusion()
 
+        self.sinker.update_wet()
+        for b in self.baits:
+            b.update_wet()
+
         # 3) 流れ場（自由なエサ・オモリの位置と、糸の区間の標本点）。1 回の呼び出しにまとめる
         free = [b for b in self.baits if b.state is BaitState.FREE]
         seg_ends = {}
@@ -879,7 +888,12 @@ class World:
         self.rod.integrate(self._guard(np.array(alpha_rod), lim_al), h)
 
         acc_f, alpha_f = fl.compute([(self.main_attach_s, f_main), (0.0, f_float_bottom)], h)
-        fl.integrate(self._guard(acc_f, lim_a), self._guard(alpha_f, lim_al), h)
+        # ウキは軽い（軸方向の有効質量 約 0.5 g）ので、普通のアワセの道糸の張力（約 2 N）でも 5000 m/s² 近くになる。
+        # 糸の切断荷重で決まる上限までは発散ではないので、ガードはそれを超えたときだけ働かせる（ハリと同じ）
+        f_max = self.main_line.breaking_load + self.lower_line.breaking_load
+        lim_fa = max(lim_a, f_max / fl.axial_mass)
+        lim_fal = max(lim_al, f_max * fl.total_length / fl._i_eff)
+        fl.integrate(self._guard(acc_f, lim_fa), self._guard(alpha_f, lim_fal), h)
 
         acc_s = self.sinker.acceleration(f_sinker, u_sinker, h)
         self.sinker.integrate(self._guard(acc_s, lim_a), h)
@@ -891,7 +905,10 @@ class World:
                     u = self.water_velocity(b.pos)
                 # 吸い込み流の中では物質微分の対流項が大きいので勾配を評価する
                 grad = self.velocity_gradient(b.pos) if any(f.suction.flow_speed() != 0.0 for f in self.fish) else None
-                acc_b = b.acceleration(f_bait[b.name], u, h, grad)
+                tether = self.harisu[b.name]
+                damp = self._line_damp.get(b.name) if not tether.broken and b.state is BaitState.FREE else None
+                k_line = tether.stiffness if damp is not None and not b.has_bait and tether.tension > 0.0 else 0.0
+                acc_b = b.acceleration(f_bait[b.name], u, h, grad, damp, k_line)
                 # エサの落ちた軽いハリ（約 0.03 g）は張ったハリスで正当に 5000 m/s² を超えて弾かれる。
                 # ハリスの切断荷重で決まる上限までは発散ではないので、ガードはそれを超えたときだけ働かせる
                 lim_b = lim_a

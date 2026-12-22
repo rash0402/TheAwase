@@ -37,7 +37,7 @@ fish:
 suction:
   gape_rest: {value: 0.005, unit: m, status: derived}
   gape_max: {value: 0.015, unit: m, status: derived}
-  t_peak_gape: {value: 0.034, unit: s, status: lit}
+  t_peak_gape: {value: 0.034, unit: s, status: derived}
   flow_peak_ratio: {value: 1.75, unit: '-', status: lit}
   U_max: {value: 1.0, unit: m/s, status: placeholder}
   alpha_gape: {value: 2.0, unit: '-', status: lit}
@@ -95,11 +95,11 @@ hook:
 tissue:
   f_rupture_0: {value: 0.8, unit: N, status: placeholder}
   f_rupture_inf: {value: 0.4, unit: N, status: placeholder}
-  v_sat: {value: 0.05, unit: m/s, status: lit}
-  tau_s: {value: 0.5, unit: s, status: lit}
-  k_static_1: {value: 26.0, unit: N/m, status: lit}
-  k_static_2: {value: 10000.0, unit: N/m^2, status: lit}
-  k_dynamic: {value: 46.0, unit: N/m, status: lit}
+  v_sat: {value: 0.05, unit: m/s, status: derived}
+  tau_s: {value: 0.5, unit: s, status: derived}
+  k_static_1: {value: 26.0, unit: N/m, status: derived}
+  k_static_2: {value: 10000.0, unit: N/m^2, status: derived}
+  k_dynamic: {value: 46.0, unit: N/m, status: derived}
   cutting_force: {value: 0.2, unit: N, status: placeholder}
   friction_per_depth: {value: 50.0, unit: N/m, status: placeholder}
   shallow_timeout: {value: 0.1, unit: s, status: placeholder}

@@ -91,7 +91,7 @@ class SuctionParams:
 
     gape_rest: float = P(0.005, "m", status="derived")
     gape_max: float = P(0.015, "m", status="derived")
-    t_peak_gape: float = P(0.034, "s", status="lit")
+    t_peak_gape: float = P(0.034, "s", status="derived")  # キンギョの値（Staab et al. 2012）。体格の補正なしで借用
     flow_peak_ratio: float = P(1.75, "-", status="lit")
     U_max: float = P(1.0, "m/s", status="placeholder")
     alpha_gape: float = P(2.0, "-", status="lit")
@@ -168,11 +168,13 @@ class TissueParams:
 
     f_rupture_0: float = P(0.8, "N", status="placeholder")
     f_rupture_inf: float = P(0.4, "N", status="placeholder")
-    v_sat: float = P(0.05, "m/s", status="lit")
-    tau_s: float = P(0.5, "s", status="lit")
-    k_static_1: float = P(26.0, "N/m", status="lit")
-    k_static_2: float = P(1.0e4, "N/m^2", status="lit")
-    k_dynamic: float = P(46.0, "N/m", status="lit")
+    # 飽和速度。論文の v_s は「動的な力が最大の 90% に達する速度 5δ_r/τ_s」（式 34–35、ブタ心臓と注射針で 35 と 70 mm/s）で、
+    # ここでは同じ桁の値を破断力の e 折れ速度として借りている（論文の定義そのものではない）
+    v_sat: float = P(0.05, "m/s", status="derived")
+    tau_s: float = P(0.5, "s", status="derived")  # 以下 k_dynamic まで、同論文のブタ心臓の値（口唇の実測ではない）
+    k_static_1: float = P(26.0, "N/m", status="derived")
+    k_static_2: float = P(1.0e4, "N/m^2", status="derived")
+    k_dynamic: float = P(46.0, "N/m", status="derived")
     cutting_force: float = P(0.2, "N", status="placeholder")
     friction_per_depth: float = P(50.0, "N/m", status="placeholder")
     # --- 拡張 ---
@@ -276,7 +278,7 @@ class FloatParams:
     # 軸方向の線形減衰 / 濡れ面積。山邉・熊本・西原（2007, スポーツ産業学研究 17(2):1–12）の c = 0.029 N·s/m（浸水面積 0.0123 m²）から
     side_damping_per_area: float = P(2.35, "N s/m^3", status="derived")
     contact_angle: float = P(1.5708, "rad", status="placeholder")  # π/2 で表面張力の鉛直成分ゼロ
-    # 動く接触線の粘性摩擦（周長あたり）。Guo et al. 2013（PRL 111, 064501）の ξ ≈ 0.8πdη から 0.8η。
+    # 動く接触線の粘性摩擦（周長あたり）。Guo et al. 2013（PRL 111, 026101）の ξ ≈ 0.8πdη から 0.8η。
     # 2026-12-21 以前は 0.5（実測の約 600 倍で、ウキ単体の減衰の大半を占めていた）
     contact_line_friction: float = P(0.0008, "Pa s", status="derived")
     # 接触角ヒステリシス Δcosθ = cosθ_r − cosθ_a。喫水線の静止摩擦 F_h = γ·πd·Δcosθ（メニスカスの不感帯）。

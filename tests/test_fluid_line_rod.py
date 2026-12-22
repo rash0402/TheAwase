@@ -162,3 +162,67 @@ def test_water_velocity_many_matches_pointwise():
     many = w.water_velocity_many(pts)
     for p, u in zip(pts, many):
         np.testing.assert_allclose(u, w.water_velocity(p), atol=1e-12)
+
+
+def test_line_drag_is_distributed_to_ends_by_virtual_work():
+    """片端だけ動く糸の抗力の配分が解析解と一致する（C_D 一定: 動く端 c v² L/4、止まった端 c v² L/12）。"""
+    from theawase.core import World
+
+    w = World(CoreParams().override({"line": {"tether_cd_re": False}}), with_fish=False)
+    tether, L, v = w.harisu["lower"], 0.45, 0.1
+    pa, pb = np.array([0.0, -0.5, 0.0]), np.array([0.0, -0.5 - L, 0.0])
+    fa, fb = w._morison(tether, np.zeros(3), np.array([v, 0.0, 0.0]), pa, pb)
+    c = 0.5 * w.params.env.rho_w * w.params.line.normal_drag_coeff * tether.diameter * v * v * L
+    np.testing.assert_allclose(fb, [-c / 4, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(fa, [-c / 12, 0, 0], atol=1e-12)
+    # 水面より上の糸に水の抗力は働かない
+    up = np.array([0.0, 2.0, 0.0])
+    fa, fb = w._morison(tether, np.zeros(3), np.array([v, 0.0, 0.0]), pa + up, pb + up)
+    assert not fa.any() and not fb.any()
+
+
+def test_bodies_above_water_fall_freely():
+    """水面より上のオモリ・エサには浮力・付加質量・水の抗力が働かず、重力で落ちる。"""
+    from theawase.core import World
+
+    w = World(CoreParams(), with_fish=False)
+    for b in (w.sinker, w.baits[1]):
+        b.pos = np.array([0.0, 1.0, 0.0])
+        b.vel = np.array([0.5, 0.0, 0.0])
+        b.update_wet()
+        np.testing.assert_allclose(b.acceleration(np.zeros(3), np.zeros(3), 1e-3), [0.0, -9.81, 0.0], atol=1e-9)
+
+
+def test_rod_hinge_acceleration_kicks_tip_back():
+    """手元を急に回し始めると、先端の慣性で β̇ が −(1−γ)/γ·α̇ だけ遅れる（ヒンジの加速による慣性力）。"""
+    p = RodParams()
+    rod = Rod(p)
+    rate = 1.0
+    rod.set_hand(np.array(p.pivot), p.angle, np.zeros(2), rate)
+    rod.integrate((0.0, 0.0), 1e-3)
+    g = p.prbm_gamma
+    assert rod.beta_dot == pytest.approx(-(1 - g) / g * rate)
+    # 加速の瞬間、先端はまだ動いていない（空間に取り残される）
+    assert np.linalg.norm(rod.tip_velocity()) < 0.01
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("d_angle, duration, seed", [(0.6, 0.15, 4), (0.8, 0.15, 0)])
+def test_strong_awase_does_not_diverge(d_angle, duration, seed):
+    """強いアワセでエサの抜けた軽いハリが数値発散せず、刻みを細かくした計算と同じ結果になる。
+
+    以前は抗力を陽的に解いていて、すっぽ抜けの後に偽の合わせ切れ（6 N）やガードの作動（約 1000 回）が出た。
+    """
+    from theawase.core import Simulator
+    from theawase.core.scenarios import awase, bite_ready_world, run_until
+
+    kinds = []
+    for dt in (1e-3, 2.5e-4):
+        w = bite_ready_world(CoreParams().override({"sim": {"dt_phys": dt}}), seed=seed)
+        sim = Simulator(w)
+        assert run_until(sim, lambda w: w.fish[0].suction.phase.value == "suction", 2.0)
+        t0 = awase(sim, d_angle, duration, hold_after=0.3)
+        kinds.append([e.kind for e in w.events if e.t >= t0 and e.kind in ("hooked", "slipped", "shallow", "tippet_break", "line_break")])
+        assert w.guard_trips == 0
+        assert w.harisu["lower"].peak_tension < 2.0
+    assert kinds[0] == kinds[1]

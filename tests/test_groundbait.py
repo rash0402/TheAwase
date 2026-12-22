@@ -4,7 +4,7 @@ import numpy as np
 
 from theawase.core import World
 from theawase.core.fish.behavior import HeraState
-from theawase.core.groundbait import settling_velocity
+from theawase.core.groundbait import Groundbait, settling_velocity
 from theawase.core.params import CoreParams, EnvParams
 
 
