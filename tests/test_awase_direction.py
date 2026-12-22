@@ -83,24 +83,60 @@ def test_contact_site_labels():
     assert mouth is not None
 
 
-def test_pull_detector_and_pivot():
+def _feed_series(det, series, dt=1 / 60):
+    """(仰角, 左右の振り) の列を与え、最初に検出された開始時刻を返す。"""
+    hit = None
+    for k, (a, y) in enumerate(series):
+        r = det.feed(k * dt, a, y)
+        hit = hit if hit is not None else r
+    return hit
+
+
+def test_detector_ignores_lowering_the_rod():
+    """竿を下げるだけ（マウスを下へ）ではアワセにならない。下げた竿をゆっくり戻すのも同じ。"""
+    det = AwaseDetector(SessionConfig())
+    down = [(-0.17 - min(k * 0.02, 0.15), 0.0) for k in range(40)]  # 1.2 rad/s で下げる
+    assert _feed_series(det, down) is None
+    det.reset()
+    back = down + [(-0.32 + min(k * 0.002, 0.15), 0.0) for k in range(60)]  # 0.12 rad/s でゆっくり構え直す
+    assert _feed_series(det, back) is None
+    # 構えの角度を知っていれば、下げた竿を速く構えに戻しても数えない（構えより上へ立てた分だけ数える）
+    det = AwaseDetector(SessionConfig(), rest_angle=-0.17)
+    quick = down + [(-0.32 + min(k * 0.03, 0.15), 0.0) for k in range(20)]
+    assert _feed_series(det, quick) is None
+    det.reset()
+    lift = quick + [(-0.17 + 0.02 * k, 0.0) for k in range(1, 10)]  # 構えからさらに立てればアワセ
+    assert _feed_series(det, lift) is not None
+
+
+def test_detector_ignores_returning_from_lateral_swing():
+    """左右に振った竿を構えた向きへ戻す動きは、速くてもアワセにならない（振り出す動きだけ数える）。"""
+    for side in (1.0, -1.0):
+        det = AwaseDetector(SessionConfig())
+        series = [(-0.17, side * 0.4)] * 30 + [(-0.17, side * max(0.4 - k * 0.04, 0.0)) for k in range(30)]
+        assert _feed_series(det, series) is None
+
+
+def test_detector_finds_lateral_and_oblique_sets():
+    """左右に振り出す（横合わせ）・立てながら振る（斜め合わせ）はアワセで、動かし始めの時刻を返す。"""
+    for dy, da in ((0.04, 0.0), (-0.04, 0.0), (0.028, 0.028), (-0.02, 0.035)):
+        det = AwaseDetector(SessionConfig())
+        series = [(-0.17, 0.0)] * 10 + [(-0.17 + da * k, dy * k) for k in range(1, 20)]
+        t0 = _feed_series(det, series)
+        assert t0 is not None and abs(t0 - 9 / 60) < 1e-9
+
+
+def test_session_yaw_input_swings_rod_and_is_limited():
     cfg = SessionConfig()
-    det = AwaseDetector(cfg)
-    t0 = None
-    for k in range(40):
-        t = k / 60
-        pull = 0.0 if k < 10 else -min((k - 10) * 0.02, 0.3)  # 1.2 m/s で手前へ
-        r = det.feed_pull(t, pull)
-        t0 = t0 if t0 is not None else r
-    assert t0 is not None and abs(t0 - 10 / 60) < 1e-9
     s = GameSession(seed=3)
-    x0 = s.world.rod.pivot[0]
+    y0 = s.world.rod.hand_yaw
     for _ in range(5):
-        s.update(1 / 60, s.rest_angle, -0.2)
-    assert math.isclose(s.world.rod.pivot[0], x0 - 0.2, abs_tol=1e-9)
+        s.update(1 / 60, s.rest_angle, 0.2)
+    assert math.isclose(s.world.rod.hand_yaw, y0 + 0.2, abs_tol=1e-9)
+    assert s.world.rod.tip()[2] > 0.15  # 穂先が釣り人から見て右へ
     for _ in range(3):
         s.update(1 / 60, s.rest_angle, -5.0)  # 範囲で止まる
-    assert math.isclose(s.world.rod.pivot[0], x0 + cfg.pull_min, abs_tol=1e-9)
+    assert math.isclose(s.world.rod.hand_yaw, y0 - cfg.yaw_limit, abs_tol=1e-9)
 
 
 @pytest.mark.slow

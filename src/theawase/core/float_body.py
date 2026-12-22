@@ -27,6 +27,11 @@ from theawase.core import fluid
 from theawase.core.params import EnvParams, FloatParams
 
 
+def _cross(a, b) -> np.ndarray:
+    """3 成分ベクトルの外積（np.cross は小さな配列では遅い）。"""
+    return np.array([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]])
+
+
 class FloatBody:
     def __init__(self, p: FloatParams, env: EnvParams):
         self.p = p
@@ -107,7 +112,7 @@ class FloatBody:
 
     def point_velocity(self, s: float) -> np.ndarray:
         r = (s - self.s_com) * self.e
-        return self.vel + np.cross(self.w, r)
+        return self.vel + _cross(self.w, r)
 
     def top_point(self) -> np.ndarray:
         return self.point(self.total_length)
@@ -170,12 +175,15 @@ class FloatBody:
         force[1] += self.buoyancy
         fb_vec = np.zeros((len(fb), 3))
         fb_vec[:, 1] = fb
-        torque += np.cross(rel, fb_vec).sum(axis=0)
+        lever = s_c - self.s_com  # 重心からの弧長（rel = lever·e なので r × F = e × (lever·F)）
+        torque += _cross(e, lever @ fb_vec)
 
         # 抗力（スライス速度 = 重心速度 + ω × r）
         sub = f > 0.0
+        rot_damp = 0.0
+        trans_damp = 0.0
         if np.any(sub):
-            v = self.vel[None, :] + np.cross(self.w[None, :], rel)
+            v = self.vel[None, :] + lever[:, None] * _cross(self.w, e)[None, :]
             va = v @ e
             vn_vec = v - va[:, None] * e[None, :]
             vn = np.sqrt(np.einsum("ij,ij->i", vn_vec, vn_vec))
@@ -183,6 +191,10 @@ class FloatBody:
             re_n = vn * 2.0 * self.r / nu
             cd = fluid.cylinder_cd(re_n)
             fn = -0.5 * rho * cd * (2.0 * self.r * self.ds * f) * vn  # × vn_vec
+            # 法線抗力の回転への減衰係数 D = Σ c_i |v_n,i| r_i²（積分で陰的に使う。細いウキは慣性が小さく、
+            # 速く傾くと陽的な抗力で角速度が毎刻み反転して発散するため）
+            rot_damp = float(np.sum(np.where(sub, -fn, 0.0) * (s_c - self.s_com) ** 2))
+            trans_damp = float(np.sum(np.where(sub, -fn, 0.0)))  # 軸に垂直な並進への減衰係数 [kg/s]
             # 軸方向: 摩擦 + 肩の形状抗力
             l_sub = max(float((self.ds * f).sum()), 1e-3)
             cf = fluid.flat_plate_cf(np.abs(va) * l_sub / nu)
@@ -194,12 +206,12 @@ class FloatBody:
             fvec = fn[:, None] * vn_vec + fa[:, None] * e[None, :]
             fvec = np.where(sub[:, None], fvec, 0.0)
             force += fvec.sum(axis=0)
-            torque += np.cross(rel, fvec).sum(axis=0)
+            torque += _cross(e, lever @ fvec)
             # 最上端の面（トップ先端が水没した場合のみ）
             if f[-1] >= 1.0:
                 fe = -0.5 * rho * p.end_drag_coeff * self.end_area_top * abs(va[-1]) * va[-1]
                 force += fe * e
-                torque += np.cross(rel[-1], fe * e)
+                torque += _cross(rel[-1], fe * e)
 
         # 喫水線: 表面張力と接触線摩擦
         s_wl = self.waterline_s()
@@ -212,7 +224,7 @@ class FloatBody:
             f_wl += -p.contact_line_friction * perim * float(v_wl @ e) * e
             force += f_wl
             r_wl = (s_wl - self.s_com) * e
-            torque += np.cross(r_wl, f_wl)
+            torque += _cross(r_wl, f_wl)
             wl_cap = env.surface_tension * perim * p.meniscus_hysteresis
         else:
             wl_cap, r_wl = 0.0, None
@@ -221,7 +233,7 @@ class FloatBody:
         for s, fv in point_forces:
             fv = fv if len(fv) == 3 else np.array([fv[0], fv[1], 0.0])
             force += fv
-            torque += np.cross((s - self.s_com) * e, fv)
+            torque += _cross((s - self.s_com) * e, fv)
 
         # 付加質量・付加慣性
         m_n = self.mass + float((p.added_mass_coeff_normal * rho * math.pi * self.r**2 * self.ds * f).sum())
@@ -234,7 +246,7 @@ class FloatBody:
             f_need = -(float(force @ e) + m_a * float(self.vel @ e) / dt)
             f_fr = min(max(f_need, -wl_cap), wl_cap)
             force = force + f_fr * e
-            torque += np.cross(r_wl, f_fr * e)
+            torque += _cross(r_wl, f_fr * e)
         i_eff = self.inertia + float(
             (p.added_mass_coeff_normal * rho * math.pi * self.r**2 * self.ds * f * (self.s_mid - self.s_com) ** 2).sum()
         )
@@ -242,23 +254,44 @@ class FloatBody:
         acc = fa_tot / m_a * e + (force - fa_tot * e) / m_n
         alpha = (torque - float(torque @ e) * e) / i_eff  # 軸まわりの自転は無視
         self._m_axial = m_a
+        self._m_normal = m_n
+        self._i_eff = i_eff
+        self._rot_damp = rot_damp / i_eff  # [1/s]
+        self._trans_damp = trans_damp / m_n  # [1/s]
         return acc, alpha
 
     def integrate(self, acc: np.ndarray, alpha, dt: float) -> None:
-        self.vel = self.vel + acc * dt
+        # 軸に垂直な並進の法線抗力も陰的に（回転と同じ理由）
+        dt_n = getattr(self, "_trans_damp", 0.0)
+        e = self.e
+        v_ax = float(self.vel @ e) * e
+        v_n = self.vel - v_ax
+        a_ax = float(acc @ e) * e
+        a_n = acc - a_ax
+        v_n = (v_n + (a_n + dt_n * v_n) * dt) / (1.0 + dt_n * dt)
+        self.vel = v_ax + a_ax * dt + v_n
         self.pos = self.pos + self.vel * dt
         if np.ndim(alpha) == 0:
             alpha = np.array([0.0, 0.0, float(alpha)])
-        w = self.w + alpha * dt
+        # 回転の抗力は陰的に: w' = (w + dt(α + D w)) / (1 + dt D)（α には陽的な抗力トルク −D w が含まれる）
+        dmp = getattr(self, "_rot_damp", 0.0)
+        w = (self.w + (alpha + dmp * self.w) * dt) / (1.0 + dmp * dt)
         w = w - float(w @ self.e) * self.e
         self.w = w
         ang = math.sqrt(float(w @ w)) * dt
         if ang > 0.0:
             k = w / math.sqrt(float(w @ w))
             e = self.e
-            e = e * math.cos(ang) + np.cross(k, e) * math.sin(ang) + k * float(k @ e) * (1.0 - math.cos(ang))
+            e = e * math.cos(ang) + _cross(k, e) * math.sin(ang) + k * float(k @ e) * (1.0 - math.cos(ang))
             self.e = e / math.sqrt(float(e @ e))
 
     @property
     def axial_mass(self) -> float:
         return getattr(self, "_m_axial", self.mass)
+
+    def point_mass(self, s: float) -> float:
+        """弧長 s の点を軸に垂直に押したときの見かけの質量 1/(1/m_n + r²/I)（傾いたウキを糸が横に引くとき）。"""
+        m_n = getattr(self, "_m_normal", self.mass)
+        i_eff = getattr(self, "_i_eff", self.inertia)
+        r = s - self.s_com
+        return 1.0 / (1.0 / m_n + r * r / max(i_eff, 1e-12))

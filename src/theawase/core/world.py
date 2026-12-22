@@ -461,10 +461,24 @@ class World:
         return 0.5 * l0 * (L.main_density - env.rho_w) * area * env.g
 
     def _substeps(self, dt: float) -> int:
-        m_fl = self.float.axial_mass
+        # ウキに掛かる糸（道糸の端の区間・ウキ〜オモリ）の、回転を含むウキの見かけの質量での固有角振動数の和。
+        # 細いウキは回転の慣性が小さい。ウキが傾いたり速く振れたりしているときは、この見積もりの 0.6 倍の
+        # ω·dt でも道糸の張り・たるみとウキの振れが毎刻み入れ替わって発散した（斜め合わせで確認）ので、
+        # そのときだけ余裕を 3 倍（ω で √3 倍）にする
+        fl = self.float
+        e = fl.e
+        m_n = getattr(fl, "_m_normal", fl.mass)
+        i_eff = getattr(fl, "_i_eff", fl.inertia)
+        w2_float = 0.0
+        for s_pt, k in ((self.main_attach_s, self.main_line.stiffness), (0.0, self.lower_line.stiffness)):
+            r = s_pt - fl.s_com
+            w2_float += k * (1.0 / m_n + r * r / i_eff)
+        if e[1] < math.cos(0.1) or float(fl.w @ fl.w) > 25.0:
+            w2_float *= 3.0
         m_s = self.sinker.effective_mass()
+        m_fl = fl.axial_mass
         w2 = self.main_line.stiffness * (1.0 / self.params.rod.tip_mass_eq + 1.0 / m_fl)
-        w2 = max(w2, self.lower_line.stiffness * (1.0 / m_fl + 1.0 / m_s))
+        w2 = max(w2, self.lower_line.stiffness * (1.0 / m_fl + 1.0 / m_s), w2_float)
         for b in self.baits:
             tether = self.harisu[b.name]
             if tether.broken:
