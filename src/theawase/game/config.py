@@ -18,6 +18,8 @@ class InputConfig:
     # 左右の振り: マウスの左右で竿を左右に振る。竿 1 rad あたりのマウス移動量 [px]（右が釣り人から見て右）。0 で無効
     yaw_sensitivity: float = 350.0
     yaw_band: float = 14.0  # 構えた位置から左右この px までは竿が振れない
+    # 画面: 全体図（釣り人の目線の透視図）を出すか。出さないときはウキの画面を縦いっぱいに使う。ゲーム中は O キーで切り替え
+    show_overview: bool = False
 
 
 def load_game_config(path: str | Path | None = None) -> tuple[InputConfig, SessionConfig]:
@@ -37,6 +39,7 @@ def load_game_config(path: str | Path | None = None) -> tuple[InputConfig, Sessi
         unknown = set(raw) - names
         if unknown:
             raise ValueError(f"{p}: {section} に未知の項目 {sorted(unknown)}")
-        return cls(**{k: float(v) for k, v in raw.items()})
+        types = {f.name: f.type for f in dataclasses.fields(cls)}
+        return cls(**{k: (bool(v) if types[k] in (bool, "bool") else float(v)) for k, v in raw.items()})
 
     return build(InputConfig, "input"), build(SessionConfig, "session")

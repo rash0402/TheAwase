@@ -109,3 +109,17 @@ def test_game_yaml_matches_code_defaults():
     inp, scfg = load_game_config()
     assert inp == InputConfig()
     assert scfg == SessionConfig()
+
+
+def test_hooked_fish_label_is_not_flee():
+    """ハリが掛かった魚は物理では FLEE（逃走）でも、表示は「掛かり（走る）」、取り込み中は「取り込み中」。"""
+    from types import SimpleNamespace as NS
+
+    from theawase.game.render import UnderwaterView
+
+    f = NS(name="hera0", state="逃走")
+    snap = NS(baits=[NS(holder="hera0", state="hooked"), NS(holder=None, state="free")])
+    assert UnderwaterView.fish_label(f, snap) == "掛かり（走る）"
+    assert UnderwaterView.fish_label(f, snap, landed=True) == "取り込み中"
+    snap_free = NS(baits=[NS(holder=None, state="free")])
+    assert UnderwaterView.fish_label(f, snap_free) == "逃走"

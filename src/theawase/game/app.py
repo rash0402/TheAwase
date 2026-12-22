@@ -29,6 +29,7 @@ import pygame
 from theawase.core.params import CoreParams, load_params
 from theawase.game import fonts
 from theawase.game.render import SUBTEXT, TEXT, CatchShow, FloatProfile, FloatView, OverviewView, UnderwaterView, text
+from theawase.game.camera3d import yaw_text
 from theawase.game.config import load_game_config
 from theawase.game.session import GameSession, Phase, SessionConfig
 
@@ -40,10 +41,13 @@ RESULT_COLOR = {
 }
 
 HELP_LINES = [
-    "マウスを上へ動かすと竿が立ち、左右で竿を左右に振る。素早く上げる（斜め上・横も可）とアワセ。",
-    "ウキのトップの動き（ナジミ・サワリ・アタリ）を読んで合わせる。",
-    "↑↓: 魚の活性（左上のバー）　Space: 回収→新しいエサで打ち返し",
-    "Tab: 水中ビュー　P: 一時停止　F: 全画面　H: 説明　Esc: 終了",
+    "マウス上下: 竿を立てる・下げる",
+    "マウス左右: 竿を左右に振る",
+    "素早く上げるとアワセ（斜め上・横も可）",
+    "トップの動き（ナジミ・サワリ・アタリ）を読む",
+    "↑↓: 魚の活性　Space: 回収→打ち返し",
+    "Tab: 水中ビュー　O: 全体図　P: 一時停止",
+    "F: 全画面　H: 説明　Esc: 終了",
 ]
 
 
@@ -73,8 +77,10 @@ class DemoBot:
 
 class App:
     def __init__(self, session: GameSession, show_underwater: bool = True, sensitivity: float = 350.0,
-                 rest_band: float = 14.0, yaw_sensitivity: float = 350.0, yaw_band: float = 14.0):
+                 rest_band: float = 14.0, yaw_sensitivity: float = 350.0, yaw_band: float = 14.0,
+                 show_overview: bool = False):
         self.session = session
+        self.show_overview = show_overview  # 全体図（既定は出さず、ウキの画面を縦いっぱいに使う。O キーで切り替え）
         self.show_underwater = show_underwater
         self.sensitivity = sensitivity  # px/rad
         self.rest_band = rest_band  # 竿掛け: 構えた高さから ±この px の間は竿が動かない（手の小さな揺れを吸収）
@@ -103,8 +109,9 @@ class App:
 
     def _layout(self) -> None:
         w = 640 if self.show_underwater else WINDOW[0]
-        self.float_view.set_rect(pygame.Rect(0, 0, w, WINDOW[1] - OVERVIEW_H))
-        self.overview.rect = pygame.Rect(0, WINDOW[1] - OVERVIEW_H, w, OVERVIEW_H)
+        oh = OVERVIEW_H if self.show_overview else 0
+        self.float_view.set_rect(pygame.Rect(0, 0, w, WINDOW[1] - oh))
+        self.overview.rect = pygame.Rect(0, WINDOW[1] - oh, w, oh)
         self.overview.reset()
 
     # ------------------------------------------------------------------
@@ -164,6 +171,9 @@ class App:
                 self.session.set_activity(self.session.activity + (step if k == pygame.K_UP else -step))
             elif k == pygame.K_h:
                 self.show_help = not self.show_help
+            elif k == pygame.K_o:
+                self.show_overview = not self.show_overview
+                self._layout()
             elif k == pygame.K_f:
                 pygame.display.toggle_fullscreen()
         return True
@@ -193,9 +203,10 @@ class App:
         scr = self.screen
         scr.fill((0, 0, 0))
         self.float_view.draw(scr, snap, line_len=s.world.main_line.rest_length)
-        self.overview.draw(scr, snap, s.world, show_fish=self.show_underwater)
+        if self.show_overview:
+            self.overview.draw(scr, snap, s.world, show_fish=self.show_underwater)
         if self.show_underwater:
-            self.underwater.draw(scr, snap, s.world)
+            self.underwater.draw(scr, snap, s.world, landed=s.landed)
             pygame.draw.line(scr, (0, 0, 0), (640, 0), (640, WINDOW[1]), 2)
         self._draw_hud(scr)
         pygame.display.flip()
@@ -213,6 +224,9 @@ class App:
         pygame.draw.line(scr, (120, 140, 140), (r.left - 4, y_rest), (r.right + 4, y_rest), 1)
         pygame.draw.rect(scr, (220, 200, 150), pygame.Rect(r.left - 3, int(y) - 3, r.w + 6, 6))
         text(scr, "竿", (r.centerx, r.top - 4), 13, SUBTEXT, anchor="midbottom")
+        if not self.show_overview:
+            # 全体図を出さないときは、竿の左右の向きを竿の目盛りの下に出す
+            text(scr, f"竿の向き {yaw_text(s.snapshot.rod_yaw)}", (12, r.bottom + 10), 13, SUBTEXT, anchor="topleft")
 
     def _draw_activity(self, scr) -> None:
         """魚の活性バー（↑↓ で変える）。"""
@@ -229,9 +243,13 @@ class App:
         text(scr, f"{a:.1f} {label}", (r.right + 8, y + h // 2), 12, SUBTEXT, anchor="midleft")
 
     def _draw_status(self, scr) -> None:
-        """結果やお知らせは全体図パネルの右上に控えめに出す（ウキには重ねない）。"""
+        """結果やお知らせは控えめに出し、ウキには重ねない。全体図があればその右上、なければウキの画面の右上。"""
         s = self.session
-        ov = self.overview.rect
+        if self.show_overview:
+            ov = self.overview.rect
+        else:
+            fv = self.float_view.rect
+            ov = pygame.Rect(fv.left, fv.top + 30, fv.w, 0)  # fps の行の下
         x = ov.right - 12
         if s.phase is Phase.RESULT and s.result is not None:
             res = s.result
@@ -269,7 +287,7 @@ class App:
         self._draw_status(scr)
 
         if not self.armed:
-            text(scr, "マウスを画面の下半分へ動かすと竿を構えます", (self.overview.rect.centerx, self.overview.rect.top + 30), 15, (250, 220, 140), anchor="center")
+            text(scr, "マウスを画面の下半分へ動かすと竿を構えます", (fv.centerx, int(fv.bottom - 0.12 * fv.h)), 15, (250, 220, 140), anchor="center")
         if self.paused:
             text(scr, "一時停止中（P で再開）", (fv.centerx, fv.centery), 24, (250, 250, 250), anchor="center")
         if self.show_help and s.phase is not Phase.RESULT:
@@ -326,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--game-config", default=None, help="操作の設定 YAML（省略時は params/game.yaml）")
     ap.add_argument("--sensitivity", type=float, default=None, help="マウス感度: 竿 1 rad あたりの移動量 [px]（小さいほど敏感）。設定ファイルより優先")
     ap.add_argument("--activity", type=float, default=None, help="魚の活性 0〜1 の初期値。設定ファイルより優先")
+    ap.add_argument("--overview", action="store_true", help="全体図（釣り人の目線の透視図）を出して起動。ゲーム中は O キー")
     ap.add_argument("--rest-band", type=float, default=None, help="竿掛けの遊び: 構えた高さから上下この px までは竿が動かない。設定ファイルより優先")
     # 動作確認用
     ap.add_argument("--demo", action="store_true", help=argparse.SUPPRESS)
@@ -346,7 +365,8 @@ def main(argv: list[str] | None = None) -> int:
     app = App(session, show_underwater=not a.hide_underwater,
               sensitivity=a.sensitivity if a.sensitivity is not None else inp.sensitivity,
               rest_band=a.rest_band if a.rest_band is not None else inp.rest_band,
-              yaw_sensitivity=inp.yaw_sensitivity, yaw_band=inp.yaw_band)
+              yaw_sensitivity=inp.yaw_sensitivity, yaw_band=inp.yaw_band,
+              show_overview=inp.show_overview or a.overview)
     try:
         app.run(max_frames=a.frames, screenshot=a.screenshot, demo=DemoBot() if a.demo else None,
                 fixed_dt=a.fixed_dt, screenshot_at=a.screenshot_at)

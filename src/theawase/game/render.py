@@ -548,6 +548,7 @@ class OverviewView:
 STATE_COLOR = {
     "回遊": (150, 170, 160), "接近": (170, 190, 150), "品定め": (210, 200, 120), "吸い込み": (240, 150, 70),
     "保持": (250, 90, 60), "吐き出し": (180, 120, 200), "離脱": (140, 150, 170), "逃走": (120, 130, 200),
+    "掛かり（走る）": (255, 200, 90), "スレ掛かり（走る）": (200, 160, 120), "取り込み中": (255, 225, 120),
 }
 
 # 口内のハリの段階（core.hooking.HookPhase の値）。embedded は「ハリがエサの中にあり、エサごと口内」の意味
@@ -815,7 +816,22 @@ class UnderwaterView:
             pygame.draw.line(surf, (200, 214, 210), (x1, y1 - 3), (x1, y1 + 3), 1)
             text(surf, "1 cm", (x1 - sb / 2, y1 - 5), 11, (200, 214, 210), anchor="midbottom")
 
-    def draw(self, surf: pygame.Surface, snap: Snapshot, world) -> None:
+    @staticmethod
+    def fish_label(f, snap: Snapshot, landed: bool = False) -> str:
+        """魚の状態の表示名。
+
+        物理では、ハリが掛かった魚（口掛かり・スレ）は行動層で FLEE（頭を下げて突っ込む）に移る。これを
+        「逃走」と出すと逃げられたように読めるので、ハリが掛かっている間は「掛かり（走る）」と出し、口掛かりの
+        結果が出て取り込みの演出に入ったら「取り込み中」と出す（その間、物理は掛かった瞬間で止めている）。
+        """
+        for b in snap.baits:
+            if b.holder == f.name and b.state in ("hooked", "foul"):
+                if landed and b.state == "hooked":
+                    return "取り込み中"
+                return "掛かり（走る）" if b.state == "hooked" else "スレ掛かり（走る）"
+        return f.state
+
+    def draw(self, surf: pygame.Surface, snap: Snapshot, world, landed: bool = False) -> None:
         cam = self._cam(snap)
         surf.set_clip(self.rect)
         surf.blit(self.bg, self.rect)
@@ -848,7 +864,8 @@ class UnderwaterView:
                              state=f.state, gape=f.gape, **self._gape_range)
             self._draw_mouth(surf, cam, f)
             hx, hy = cam.w2s(*(np.array(f.pos) + np.array([0, self.params.fish.body_depth * 0.7])))
-            text(surf, f.state, (hx, hy), 14, STATE_COLOR.get(f.state, TEXT), anchor="midbottom")
+            label = self.fish_label(f, snap, landed)
+            text(surf, label, (hx, hy), 14, STATE_COLOR.get(label, STATE_COLOR.get(f.state, TEXT)), anchor="midbottom")
 
         # 口元の拡大図
         target = np.array(self._bait_pos(lower, snap))
@@ -877,7 +894,7 @@ class UnderwaterView:
         if snap.particles:
             lines.append(f"バラケ粒子 {len(snap.particles)} 個")
         for f in snap.fish:
-            lines.append(f"魚: {f.state}  口 {f.gape * 1000:.1f} mm  吸込流 {f.flow_speed:+.2f} m/s")
+            lines.append(f"魚: {self.fish_label(f, snap, landed)}  口 {f.gape * 1000:.1f} mm  吸込流 {f.flow_speed:+.2f} m/s")
             # 魚は竿の面から水平に χ 回った自分の面を泳ぐ（この図は魚の面で描いている）
             lines.append(f"   向き: 竿の面から水平に {math.degrees(f.yaw):+.0f}°")
         for ln in lines:
@@ -1162,7 +1179,7 @@ class CatchShow:
             return
         pop = min((tau - 0.4) / 0.25, 1.0)
         size = int(20 + 26 * pop)
-        y = rect.top + 92
+        y = rect.top + max(92, int(rect.h * 0.27))  # 縦に長い画面では、右上の結果表示の下へ
         text(surf, "釣れた！", (rect.centerx, y), size, (255, 225, 120), anchor="midtop")
         if tau > 1.0:
             text(surf, f"ヘラブナ {self.length * 100:.0f} cm・{self.mass:.2f} kg", (rect.centerx, y + 56), 17, TEXT, anchor="midtop")
