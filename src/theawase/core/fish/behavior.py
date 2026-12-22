@@ -154,6 +154,11 @@ class HeraBrain:
         self.cooldown = 0.0
         self.style = HoldStyle.TSUN
         self.rise_time = 0.0
+        self.dive_end = math.inf  # 潜行をやめる時刻（保持の開始から）
+        self.motion_t0 = 0.0  # 今の事後動作を始めた時刻（保持の開始から）
+        self.hold_base = 0.0  # 保持時間の上限の基準値と、延ばす倍率
+        self.hold_factor = 1.0
+        self.turn_limit = math.inf  # この刻みの回頭の速さの上限（潜行で口の速さを抑える）
         self.feel_timer = 0.0
         self.sway_phase = float(rng.uniform(0.0, 2.0 * math.pi))
         self.short_retreat = False
@@ -184,6 +189,11 @@ class HeraBrain:
             return min(max(self.activity_override, 0.0), 1.0)
         return min(max(self.p.hunger * self.temp_factor, 0.0), 1.0)
 
+    @staticmethod
+    def _capped(v: np.ndarray, limit: float) -> np.ndarray:
+        sp = math.hypot(v[0], v[1])
+        return v * (limit / sp) if sp > limit else v
+
     def _speed(self, v: float) -> float:
         """行動の速さを水温でスケールする（寒いと動きが小さい: 冬の「ムズッ」「カチッ」）。"""
         return v * min(max(self.temp_factor, 0.3), 1.5)
@@ -192,6 +202,10 @@ class HeraBrain:
         """空振り・すっぽ抜け・目の前でエサが跳ねた: 警戒心を上げ、離れる（ウワズリの素地）。"""
         self.alarms += 1
         self.caution_extra = min(self.caution_extra + self.p.miss_caution_gain, 1.0)
+        self.startle()
+
+    def startle(self) -> None:
+        """その場を離れる（警戒は上げない）。魚が自分の動きでエサを外したときなど。"""
         if self.state in (HeraState.APPROACH, HeraState.INSPECT, HeraState.STRIKE, HeraState.RETREAT):
             self.short_retreat = False
             self.nibble_target = None
@@ -202,19 +216,31 @@ class HeraBrain:
         mean = p.inspect_time_mean * (1.0 + 2.0 * self.caution) / max(self.activity, 0.05)
         return float(self.rng.exponential(mean)) + 0.2
 
+    def _extend_hold(self, factor: float) -> None:
+        """保持時間の上限を基準の factor 倍に延ばす。理由が重なっても倍率は掛け合わせず、大きい方を使う。"""
+        self.hold_factor = max(self.hold_factor, factor)
+        self.duration = self.hold_base * self.hold_factor
+
+    def _begin_dive(self, t: float) -> None:
+        self.style = HoldStyle.KESHIKOMI
+        self.motion_t0 = t
+        self.dive_end = t + float(self.rng.exponential(self.p.dive_time))
+        self._extend_hold(self.p.dive_hold_factor)  # 潜行は深く食い込んだ魚（保持が長い）
+
     def _begin_hold(self, psi: float, facing: float) -> FishCommand:
         """取り込み成功: 保持時間の上限と事後動作 m を決める。"""
         p, h = self.p, self.hold
         self._goto(HeraState.HOLD, float(self.rng.lognormal(math.log(h.T_hold_median), h.T_hold_logsigma)))
+        self.hold_base, self.hold_factor, self.motion_t0 = self.duration, 1.0, 0.0
         probs = motion_probabilities(p.hold_motion_prior, self.activity, p.bottom_fishing,
                                      p.motion_k_activity, p.motion_k_bottom, p.activity_mean)
         self.style = MOTIONS[int(self.rng.choice(4, p=probs))]
         # 刻み: その場で咥えたまま、頭を小刻みに沈めて口の中のエサを処理する（保持は長め）
         self.kizami = self.style is HoldStyle.TSUN and bool(self.rng.random() < p.kizami_prob)
         if self.kizami:
-            self.duration *= p.kizami_hold_factor
+            self._extend_hold(p.kizami_hold_factor)
         if self.style is HoldStyle.KESHIKOMI:
-            self.duration *= p.dive_hold_factor  # 潜行は深く食い込んだ魚（保持が長い）
+            self._begin_dive(0.0)
         self.rise_time = float(self.rng.exponential(p.kuiage_rise_time))
         self.spit_decided_at = None
         self.nibble_target = None
@@ -232,6 +258,7 @@ class HeraBrain:
         ヘラブナはゆっくり姿勢を変える。指令角を段階的に変えると、口（重心から約 0.18 m 前）が
         首振りで 0.4 m/s 近くまで振られ、たるんだハリスが一気に張ってエサからハリが抜ける。
         """
+        self.turn_limit = math.inf
         cmd = self._decide(obs, dt)
         if self.state is HeraState.FLEE or self.p.max_turn_rate <= 0.0:
             self.psi_cmd = cmd.psi_des
@@ -239,7 +266,7 @@ class HeraBrain:
         if self.psi_cmd is None:
             self.psi_cmd = obs.psi
         err = math.atan2(math.sin(cmd.psi_des - self.psi_cmd), math.cos(cmd.psi_des - self.psi_cmd))
-        step = self.p.max_turn_rate * dt
+        step = min(self.p.max_turn_rate, self.turn_limit) * dt
         self.psi_cmd += min(max(err, -step), step)
         cmd.psi_des = self.psi_cmd
         return cmd
@@ -327,7 +354,11 @@ class HeraBrain:
                 if float(np.hypot(*(target - obs.mouth))) < 0.003 or self.nibble_timer > 0.6:
                     strike_now = not obs.suction_busy
                     self.nibble_target = None
-            v = (target - obs.mouth) * 4.0
+            v = self._capped((target - obs.mouth) * 4.0, self._speed(p.approach_speed))
+            err = float(np.hypot(*(station - obs.mouth)))
+            if err > p.reapproach_distance and not obs.suction_busy and self.nibble_target is None:
+                self._goto(HeraState.APPROACH)  # 狙いが離れた（バラケが落ちて食わせに替わったなど）: 寄り直す
+                return FishCommand(v, face)
             # 誘い: エサがゆっくり動く（驚くほど速くはない）と、品定めを切り上げて一拍おいて吸い込む［経験則 E3］
             if obs.suction_busy:  # 自分の小吸引でエサが動いた直後は誘いと見なさない
                 self.lure_ready_at = max(self.lure_ready_at, obs.t + 0.5)
@@ -350,7 +381,7 @@ class HeraBrain:
         if st is HeraState.STRIKE:
             # 口裂の正面から寄る（体軸方向＋横ずれの補正）
             lateral = to_bait - (to_bait @ e_face) * e_face
-            cmd = FishCommand(e_face * p.strike_speed + lateral * 4.0, face)
+            cmd = FishCommand(e_face * p.strike_speed + self._capped(lateral * 4.0, self._speed(p.approach_speed)), face)
             if not self.strike_started:
                 # 吸い込み範囲（口径の 1〜2 倍）まで寄ってから吸い込む
                 if dist <= p.strike_distance or self.timer > 1.0:
@@ -374,6 +405,9 @@ class HeraBrain:
                 self._goto(HeraState.RETREAT, p.retreat_time)
                 return FishCommand(np.zeros(2), level)
             hold_psi = limit_pitch(psi, facing, p.max_pitch_feed)
+            if self.style is HoldStyle.KESHIKOMI and self.timer >= self.dive_end:
+                self.style = HoldStyle.TSUN  # 潜り終えたら、咥えたままその場に留まる
+            ramp = min((self.timer - self.motion_t0) / p.motion_ramp_time, 1.0) if p.motion_ramp_time > 0.0 else 1.0
             if self.style is HoldStyle.TSUN and self.kizami:
                 # 刻み: 周期 1/kizami_rate のうち kizami_duty の間だけ kizami_speed で沈み、残りは止まる
                 on = (self.timer * p.kizami_rate) % 1.0 < p.kizami_duty
@@ -383,31 +417,36 @@ class HeraBrain:
                 v = np.array([0.0, -self._speed(p.hold_down_speed)])
                 psi_des = hold_psi
             elif self.style is HoldStyle.BACK:
-                v = np.array([-facing * self._speed(p.hold_back_speed), 0.0])
+                v = np.array([-facing * self._speed(p.hold_back_speed) * ramp, 0.0])
                 psi_des = hold_psi
             elif self.style is HoldStyle.KUIAGE and self.timer < self.rise_time:
-                v = np.array([0.0, self._speed(p.hold_up_speed)])
+                v = np.array([0.0, self._speed(p.hold_up_speed) * ramp])
                 psi_des = hold_psi
             elif self.style is HoldStyle.KUIAGE:
                 # 上昇の後、確率 p_rd で反転して頭を下げて引き込む（食い上げ → 引き込み）。そうでなければその場で保持
                 if self.rng.random() < p.p_rise_then_dive:
-                    self.style = HoldStyle.KESHIKOMI
-                    self.duration *= p.dive_hold_factor
+                    self._begin_dive(self.timer)
                 else:
                     self.style = HoldStyle.TSUN
                 v = np.zeros(2)
                 psi_des = hold_psi
             else:
-                vd = self._speed(p.hold_dive_speed)
-                v = np.array([math.cos(psi), 0.0]) * 0.3 * vd + np.array([0.0, -vd])
+                vd = self._speed(p.hold_dive_speed) * ramp
                 psi_des = math.atan2(math.sin(-p.max_pitch_feed), facing * math.cos(p.max_pitch_feed))  # 頭を下げて潜る
+                # hold_dive_speed は口が沈む速さ。頭を下げる回転でも口（重心から腕の長さ arm だけ前）は沈むので、
+                # 回転と並進の和がこの速さを超えないようにする（以前は回転の分 約 0.18 m/s が上乗せされていた）
+                arm = max(float(np.hypot(*(obs.mouth - obs.pos))), 1e-3)
+                turning = abs(math.atan2(math.sin(psi_des - psi), math.cos(psi_des - psi))) > 0.05
+                self.turn_limit = 0.5 * vd / arm
+                v_body = 0.5 * vd if turning else vd
+                v = np.array([math.cos(psi), 0.0]) * 0.3 * v_body + np.array([0.0, -v_body])
             h = self.hold
             sw_rate = p.swallow_rate * (p.dive_swallow_factor if self.style is HoldStyle.KESHIKOMI else 1.0)
             swallow = (not self.swallowed and sw_rate > 0.0
                        and self.rng.random() < 1.0 - math.exp(-sw_rate * self.activity * dt))
             if swallow:
                 self.swallowed = True
-                self.duration *= p.swallow_hold_factor
+                self._extend_hold(p.swallow_hold_factor)
             if self.spit_decided_at is None:
                 rate = h.lambda_0 + h.beta_T * max(0.0, obs.held_tension - h.tension_detect)
                 if self.timer >= self.duration or (rate > 0.0 and self.rng.random() < 1.0 - math.exp(-rate * dt)):

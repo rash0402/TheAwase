@@ -171,6 +171,7 @@ behavior:
   hunger: {value: 0.6, unit: '-', status: ext}
   caution: {value: 0.4, unit: '-', status: ext}
   scent_threshold: {value: 0.0002, unit: kg/m^3, status: placeholder}
+  reapproach_distance: {value: 0.06, unit: m, status: placeholder}
   approach_speed: {value: 0.08, unit: m/s, status: placeholder}
   inspect_distance: {value: 0.035, unit: m, status: placeholder}
   inspect_time_mean: {value: 1.5, unit: s, status: placeholder}
@@ -205,8 +206,11 @@ behavior:
   swallow_rate: {value: 0.4, unit: 1/s, status: placeholder}
   dive_hold_factor: {value: 2.5, unit: '-', status: empirical}
   dive_swallow_factor: {value: 4.0, unit: '-', status: empirical}
+  dive_time: {value: 1.0, unit: s, status: placeholder}
+  motion_ramp_time: {value: 0.25, unit: s, status: placeholder}
   swallow_hold_factor: {value: 3.0, unit: '-', status: empirical}
   regrasp_prob: {value: 0.6, unit: '-', status: placeholder}
+  angler_blame_time: {value: 1.0, unit: s, status: placeholder}
   miss_caution_gain: {value: 0.15, unit: '-', status: placeholder}
   miss_rise: {value: 0.05, unit: m, status: placeholder}
   spook_speed: {value: 0.3, unit: m/s, status: placeholder}

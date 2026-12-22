@@ -299,6 +299,7 @@ class BehaviorParams:
     hunger: float = P(0.6, "-", status="ext")
     caution: float = P(0.4, "-", status="ext")
     scent_threshold: float = P(2.0e-4, "kg/m^3", status="placeholder")
+    reapproach_distance: float = P(0.06, "m", status="placeholder")  # 品定め中に狙いがこれ以上離れたら寄り直す
     approach_speed: float = P(0.08, "m/s", status="placeholder")
     inspect_distance: float = P(0.035, "m", status="placeholder")
     inspect_time_mean: float = P(1.5, "s", status="placeholder")
@@ -346,6 +347,12 @@ class BehaviorParams:
     # 掛かり率は書き込まない（ユーザー判断 2026-12-21、調査メモ §7.20）。学術的な裏づけはない。1.0 で従来どおり
     dive_hold_factor: float = P(2.5, "-", status="empirical")
     dive_swallow_factor: float = P(4.0, "-", status="empirical")
+    # 潜行で沈み続ける時間の平均（指数分布）。過ぎたら保持したままその場に移る（食い上げの kuiage_rise_time と同じ形）。
+    # 終わりがないと、飲み込みと重なったときに 10 s・1 m 以上も潜り続けていた。実測はない
+    dive_time: float = P(1.0, "s", status="placeholder")
+    # 咥えた後の動き（上昇・潜行・後退）の速さを 0 から立ち上げる時間。いきなり目標の速さを指令すると、ハリスの
+    # 衝撃張力（速さ × √(ばね定数 × オモリの質量) ≒ 50 mN）がエサの保持力 bait.hook_hold_force に届き、潜った魚の大半が自分でハリを抜いていた。実測はない
+    motion_ramp_time: float = P(0.25, "s", status="placeholder")
     # 飲み込んだ魚はエサを食べている: その時点で保持時間の上限を swallow_hold_factor 倍に延ばす（吐き出しの決定は
     # 張力のハザードか延びた上限で起きる）。延ばさないと約 0.5 s 後に吐いて喉の狭まりが開き、エサが口腔へ戻っていた。
     # 「飲まれたら喉の奥に掛かる」に合わせた遷移で、学術的な裏づけはない。1.0 で従来どおり
@@ -353,6 +360,8 @@ class BehaviorParams:
     # 吐き出しの後の再吸い込み: 同じエサを繰り返し咥えては吐く（味の評価の繰り返し）。確率に活性 a を掛ける
     regrasp_prob: float = P(0.6, "-", status="placeholder")
     # ウワズリ: 空振り・すっぽ抜け・エサが目の前で跳ねたときに警戒し、泳層が浮く（文書 v0.2 §4.3 の Δc_miss, Δy_uw）
+    # 警戒と泳層の浮きを持ち越すのは、竿を動かしてから angler_blame_time 以内の出来事だけ。魚が自分で外したときは短く離れるだけ
+    angler_blame_time: float = P(1.0, "s", status="placeholder")
     miss_caution_gain: float = P(0.15, "-", status="placeholder")
     miss_rise: float = P(0.05, "m", status="placeholder")
     spook_speed: float = P(0.3, "m/s", status="placeholder")  # 魚の口から spook_radius 以内でエサがこれより速く動くと驚く

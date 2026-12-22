@@ -55,7 +55,7 @@ class FishMood:
 @dataclass
 class Event:
     t: float
-    kind: str  # capture / lip_block / expelled / slipped / shallow / hooked / foul / tippet_break / line_break / bait_dropped / hook_free / nibble / swallowed / alarm
+    kind: str  # capture / lip_block / expelled / slipped / shallow / hooked / foul / tippet_break / line_break / bait_dropped / hook_free / nibble / swallowed / alarm / startle
     detail: dict = field(default_factory=dict)
 
 
@@ -254,6 +254,7 @@ class World:
         self._fish_attach: dict[str, np.ndarray] = {}
         self._s1_prev: dict[tuple[str, str], float] = {}
         self.mood_in = mood or FishMood()
+        self._rod_moved_t = -math.inf  # 最後に竿を動かしていた時刻
         self._spook_until: dict[str, float] = {}
         self._yaw_rng = np.random.default_rng([p.sim.seed, 0x7A77])
         self._contact_rng = np.random.default_rng([p.sim.seed, 0xC0A7])  # 接触への反応（既存の乱数列を変えない）
@@ -423,10 +424,14 @@ class World:
         if self.t < self._spook_until.get(f.name, -1.0):
             return
         self._spook_until[f.name] = self.t + 1.0
+        # 警戒（投をまたぐウワズリ）を上げるのは釣り人が竿を動かした結果だけ。魚が自分の動きでハリを外したときは離れるだけ
+        angler = reason in ("spooked", "line_touch") or self.t - self._rod_moved_t <= self.params.behavior.angler_blame_time
         handler = getattr(f.brain, "alarm", None)
+        if not angler:
+            handler = getattr(f.brain, "startle", handler)
         if handler is not None:
             handler()
-        self._emit("alarm", fish=f.name, reason=reason)
+        self._emit("alarm" if angler else "startle", fish=f.name, reason=reason)
 
     def set_activity(self, activity: float | None) -> None:
         """魚の活性 a ∈ [0, 1] を外から与える（ゲーム画面の活性バー）。None で空腹度 × 水温係数に戻す。"""
@@ -703,6 +708,8 @@ class World:
         lim_a = p.sim.max_acceleration
         lim_al = p.sim.max_angular_acceleration
         self.t += h
+        if abs(self.rod.hand_rate) + abs(self.rod.hand_yaw_rate) > 0.05 or float(np.abs(self.rod.pivot_vel).sum()) > 0.05:
+            self._rod_moved_t = self.t
 
         # 1) 行動層 → 指令（行動層は物理状態を読むだけ）
         commands = {}
