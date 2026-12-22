@@ -48,6 +48,8 @@ class Tether:
 
     def force_on_a(self, pa: np.ndarray, va: np.ndarray, pb: np.ndarray, vb: np.ndarray) -> np.ndarray:
         """端点 a に働く力（b へ向かう向き）。端点 b にはこの逆向きが働く。"""
+        if len(pa) == 3:
+            return self.force_on_a3(pa, va, pb, vb)
         if self.broken:
             self.tension = 0.0
             return np.zeros(2)

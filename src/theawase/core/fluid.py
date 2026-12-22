@@ -50,9 +50,9 @@ def flat_plate_cf(re_l):
 
 def sphere_drag(v_rel: np.ndarray, radius: float, rho: float, nu: float, shape_factor: float = 1.0) -> np.ndarray:
     """相対速度 v_rel（物体速度 − 流速）の球に働く抗力ベクトル。"""
-    speed = math.hypot(v_rel[0], v_rel[1])
+    speed = math.sqrt(float(v_rel @ v_rel))
     if speed < 1e-12 or radius <= 0.0:
-        return np.zeros(2)
+        return np.zeros(len(v_rel))
     re = speed * 2.0 * radius / nu
     cd = sphere_cd(re) * shape_factor
     area = math.pi * radius * radius

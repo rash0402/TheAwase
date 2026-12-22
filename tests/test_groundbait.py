@@ -48,7 +48,7 @@ def test_groundbait_cloud_sinks_below_bara_and_carries_scent():
     # 匂いの場は粒子の群れに引かれて下へ伸びる（上下の比が、粒子なしより下に偏る）
     def ratio(world):
         u = world.baits[0].pos
-        return world.scent_at(u + np.array([0.0, -0.5])) / world.scent_at(u + np.array([0.0, 0.3]))
+        return world.scent_at(u + np.array([0.0, -0.5, 0.0])) / world.scent_at(u + np.array([0.0, 0.3, 0.0]))
 
     w.run(10.0)
     w2 = _calm_world(groundbait={"enabled": False})

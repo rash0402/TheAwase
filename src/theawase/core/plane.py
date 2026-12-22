@@ -52,9 +52,10 @@ class FishPlane:
     def xr(self) -> float:
         return self.pivot_x if self.x_ref is None else self.x_ref
 
-    def anchor(self, x: float) -> None:
-        """2D の x の点が竿の面上の (x, ·, 0) に来るように面を置き直す（取り込みの瞬間）。"""
-        self.pivot_x, self.x_ref, self.origin_z = float(x), float(x), 0.0
+    def anchor(self, x: float, X: float | None = None, Z: float = 0.0) -> None:
+        """魚の面の 2D の x の点が 3D の (X, ·, Z) に来るように面を平行移動する（取り込みの瞬間、口をエサに合わせる）。"""
+        self.pivot_x = float(x if X is None else X)
+        self.x_ref, self.origin_z = float(x), float(Z)
 
     def turn(self, new_yaw: float, about_x: float, rate: float = 0.0) -> None:
         """面を 2D の x = about_x の点（魚体の中心）を通る鉛直軸まわりに回し、向きを new_yaw にする。"""
@@ -91,7 +92,9 @@ class FishPlane:
 
 
 def rod3(v2: np.ndarray) -> np.ndarray:
-    """竿の面の 2D 点・ベクトル → 3D（z = 0）。"""
+    """2D の点・ベクトル（竿の面, z = 0）→ 3D。3D ならそのまま（コピー）。"""
+    if len(v2) == 3:
+        return np.array(v2, dtype=float)
     return np.array([float(v2[0]), float(v2[1]), 0.0])
 
 

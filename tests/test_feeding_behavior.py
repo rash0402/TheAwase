@@ -140,7 +140,7 @@ def test_alarm_carries_over_as_uwazuri():
     """エサが目の前で跳ねると驚き、次の投へ警戒と泳層の浮き（ウワズリ）を持ち越す。"""
     w = _inspect_world(0, nibble_rate=0.0)
     w.run(0.2)
-    w.baits[1].vel[:] = [0.0, 1.0]  # 空振りのアワセでエサが跳ね上がった
+    w.baits[1].vel[:] = [0.0, 1.0, 0.0]  # 空振りのアワセでエサが跳ね上がった
     w.run(0.002)
     assert any(e.kind == "alarm" for e in w.events)
     brain = w.fish[0].brain

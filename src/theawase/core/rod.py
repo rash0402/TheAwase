@@ -26,7 +26,33 @@ from theawase.core.fluid import line_cd
 from theawase.core.params import RodParams
 
 
+def _dir(e: float, a: float) -> np.ndarray:
+    """仰角 e・方位角 a（+x から +z へ）の単位ベクトル。"""
+    ce = math.cos(e)
+    return np.array([ce * math.cos(a), math.sin(e), ce * math.sin(a)])
+
+
+def _d_de(e: float, a: float) -> np.ndarray:
+    se = math.sin(e)
+    return np.array([-se * math.cos(a), math.cos(e), -se * math.sin(a)])
+
+
+def _d_da(e: float, a: float) -> np.ndarray:
+    ce = math.cos(e)
+    return np.array([-ce * math.sin(a), 0.0, ce * math.cos(a)])
+
+
 class Rod:
+    """3D の竿。手元の入力は位置 P（3D）・仰角 α・方位角 θ（竿を左右に振る角, +x から +z へ）。
+
+    先端リンクの向きは仰角 β と方位角 ψ の 2 自由度。竿は軸対称なので、上下と左右の曲げに
+    同じ回転ばね・ダンパを使う（ψ 方向の慣性・ばねは水平面への射影 cos²β を掛ける）:
+        I β̈ = −k_θ (β − α) − c_θ (β̇ − α̇) + Q_β
+        I cos²β ψ̈ = cos²β [−k_θ (ψ − θ) − c_θ (ψ̇ − θ̇)] + Q_ψ
+    Q は糸の張力・水の抵抗の一般化力 Q_q = Σ s F·∂e/∂q。遠心力・コリオリ項（角速度の 2 乗）は省く。
+    θ = ψ = 0 で糸の力に z 成分がなければ、従来の鉛直面の 2D モデルと一致する。
+    """
+
     def __init__(self, p: RodParams, rho_w: float = 0.0, nu_w: float = 1.0e-6, cd_a: float = 0.0, cd_b: float = 0.0,
                  cd_const: float = 1.2, white_floor: bool = False):
         self.p = p
@@ -39,89 +65,119 @@ class Rod:
         self.k_theta = self.inertia * wn * wn
         self.c_theta = 2.0 * p.zeta * self.inertia * wn
         # 入力（手元）
-        self.pivot = np.array(p.pivot, dtype=float)
-        self.pivot_vel = np.zeros(2)
+        self.pivot = self._v3(p.pivot)
+        self.pivot_vel = np.zeros(3)
         self.hand_angle = p.angle
         self.hand_rate = 0.0
-        # 状態（先端リンクの絶対角）
+        self.hand_yaw = 0.0
+        self.hand_yaw_rate = 0.0
+        # 状態（先端リンクの仰角・方位角）
         self.beta = self.hand_angle
         self.beta_dot = 0.0
+        self.psi = 0.0
+        self.psi_dot = 0.0
+
+    @staticmethod
+    def _v3(v) -> np.ndarray:
+        v = np.asarray(v, dtype=float)
+        return v.copy() if len(v) == 3 else np.array([v[0], v[1], 0.0])
 
     # -- 入力 -------------------------------------------------------------------
-    def set_hand(self, pivot: np.ndarray, angle: float, pivot_vel: np.ndarray, angle_rate: float) -> None:
-        self.pivot = np.asarray(pivot, dtype=float)
+    def set_hand(self, pivot: np.ndarray, angle: float, pivot_vel: np.ndarray, angle_rate: float,
+                 yaw: float = 0.0, yaw_rate: float = 0.0) -> None:
+        self.pivot = self._v3(pivot)
         self.hand_angle = float(angle)
-        self.pivot_vel = np.asarray(pivot_vel, dtype=float)
+        self.pivot_vel = self._v3(pivot_vel)
         self.hand_rate = float(angle_rate)
+        self.hand_yaw = float(yaw)
+        self.hand_yaw_rate = float(yaw_rate)
 
     # -- 幾何 -------------------------------------------------------------------
     def hinge(self) -> np.ndarray:
-        a = self.hand_angle
-        return self.pivot + (1.0 - self.p.prbm_gamma) * self.p.length * np.array([math.cos(a), math.sin(a)])
+        return self.pivot + (1.0 - self.p.prbm_gamma) * self.p.length * _dir(self.hand_angle, self.hand_yaw)
 
     def hinge_velocity(self) -> np.ndarray:
-        a = self.hand_angle
-        return self.pivot_vel + (1.0 - self.p.prbm_gamma) * self.p.length * self.hand_rate * np.array(
-            [-math.sin(a), math.cos(a)]
-        )
+        a, y = self.hand_angle, self.hand_yaw
+        return self.pivot_vel + (1.0 - self.p.prbm_gamma) * self.p.length * (
+            self.hand_rate * _d_de(a, y) + self.hand_yaw_rate * _d_da(a, y))
+
+    def tip_axis(self) -> np.ndarray:
+        return _dir(self.beta, self.psi)
 
     def tip(self) -> np.ndarray:
-        b = self.beta
-        return self.hinge() + self.radius * np.array([math.cos(b), math.sin(b)])
+        return self.hinge() + self.radius * _dir(self.beta, self.psi)
 
     def tip_velocity(self) -> np.ndarray:
-        b = self.beta
-        return self.hinge_velocity() + self.radius * self.beta_dot * np.array([-math.sin(b), math.cos(b)])
+        b, s = self.beta, self.psi
+        return self.hinge_velocity() + self.radius * (self.beta_dot * _d_de(b, s) + self.psi_dot * _d_da(b, s))
 
     def rest_tip(self) -> np.ndarray:
         """しなりが無い場合の先端位置。"""
-        a = self.hand_angle
-        return self.pivot + self.p.length * np.array([math.cos(a), math.sin(a)])
+        return self.pivot + self.p.length * _dir(self.hand_angle, self.hand_yaw)
 
     @property
     def bend(self) -> float:
-        """曲げ角 β − α [rad]（負で先端が下がる）。"""
+        """上下の曲げ角 β − α [rad]（負で先端が下がる）。"""
         return self.beta - self.hand_angle
 
+    @property
+    def bend_lateral(self) -> float:
+        """左右の曲げ角 (ψ − θ) cos β [rad]。"""
+        return (self.psi - self.hand_yaw) * math.cos(self.beta)
+
     # -- 動力学 -----------------------------------------------------------------
-    def angular_acceleration(self, tip_force: np.ndarray) -> float:
-        r = self.tip() - self.hinge()
-        tau_line = r[0] * tip_force[1] - r[1] * tip_force[0]
-        tau = -self.k_theta * (self.beta - self.hand_angle) - self.c_theta * (self.beta_dot - self.hand_rate)
-        self.last_water_torque = self.water_torque()
-        return (tau + tau_line + self.last_water_torque) / self.inertia
+    def angular_acceleration(self, tip_force: np.ndarray) -> tuple[float, float]:
+        """(β̈, ψ̈) を返す。"""
+        b, s = self.beta, self.psi
+        F = self._v3(tip_force)
+        q_b = self.radius * float(F @ _d_de(b, s))
+        q_s = self.radius * float(F @ _d_da(b, s))
+        c2 = max(math.cos(b) ** 2, 1e-3)
+        w_b, w_s = self.water_torque_3d()
+        self.last_water_torque = w_b
+        tau_b = -self.k_theta * (b - self.hand_angle) - self.c_theta * (self.beta_dot - self.hand_rate)
+        tau_s = c2 * (-self.k_theta * (s - self.hand_yaw) - self.c_theta * (self.psi_dot - self.hand_yaw_rate))
+        return (tau_b + q_b + w_b) / self.inertia, (tau_s + q_s + w_s) / (self.inertia * c2)
 
     def water_torque(self) -> float:
-        """穂先の水中部分の抵抗がヒンジまわりに作るトルク [N·m]（水は静止とみなす）。"""
+        """穂先の水中部分の抵抗の、仰角方向の一般化力 [N·m]（水は静止とみなす）。"""
+        return self.water_torque_3d()[0]
+
+    def water_torque_3d(self) -> tuple[float, float]:
+        """穂先の水中部分の抵抗の一般化力 (Q_β, Q_ψ) [N·m]（水は静止とみなす）。"""
         d = self.p.tip_diameter
         if self.rho_w <= 0.0 or d <= 0.0:
-            return 0.0
+            return 0.0, 0.0
         h = self.hinge()
-        b = self.beta
-        e = np.array([math.cos(b), math.sin(b)])
-        n = np.array([-math.sin(b), math.cos(b)])
+        b, sa = self.beta, self.psi
+        e = _dir(b, sa)
         tip_y = h[1] + self.radius * e[1]
         if tip_y >= 0.0 or e[1] == 0.0:
-            return 0.0
+            return 0.0, 0.0
         s0 = 0.0 if h[1] <= 0.0 else min(self.radius, -h[1] / e[1])  # 水面を横切る位置（ヒンジからの距離）
         if s0 >= self.radius:
-            return 0.0
+            return 0.0, 0.0
         npts = max(int(self.p.water_drag_points), 1)
         ds = (self.radius - s0) / npts
         s = s0 + (np.arange(npts) + 0.5) * ds
-        vh_n = float(self.hinge_velocity() @ n)
-        vn = vh_n + s * self.beta_dot  # 竿に垂直な速度（ヒンジの並進 + 回転）
+        db, da = _d_de(b, sa), _d_da(b, sa)
+        v = self.hinge_velocity()[None, :] + s[:, None] * (self.beta_dot * db + self.psi_dot * da)[None, :]
+        vn = v - (v @ e)[:, None] * e[None, :]  # 竿に垂直な速度
+        sp = np.sqrt(np.einsum("ij,ij->i", vn, vn))
         if self.cd_a > 0.0:
-            re = np.clip(np.abs(vn) * d / self.nu_w, 1.0, 1.0e4)
+            re = np.clip(sp * d / self.nu_w, 1.0, 1.0e4)
             cd = line_cd(re, self.cd_a, self.cd_b, self.white_floor)
         else:
             cd = self.cd_const
-        df = -0.5 * self.rho_w * cd * d * np.abs(vn) * vn * ds
-        return float(np.sum(s * df))
+        df = -0.5 * self.rho_w * (cd * d * sp * ds)[:, None] * vn
+        return float(np.sum(s * (df @ db))), float(np.sum(s * (df @ da)))
 
-    def integrate(self, alpha: float, dt: float) -> None:
-        self.beta_dot += alpha * dt
+    def integrate(self, alpha, dt: float) -> None:
+        a_b, a_s = (alpha, 0.0) if np.ndim(alpha) == 0 else (float(alpha[0]), float(alpha[1]))
+        self.beta_dot += a_b * dt
         self.beta += self.beta_dot * dt
+        self.psi_dot += a_s * dt
+        self.psi += self.psi_dot * dt
 
     @property
     def natural_omega(self) -> float:

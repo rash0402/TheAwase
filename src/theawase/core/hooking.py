@@ -95,7 +95,7 @@ class MouthContents:
 @dataclass
 class MouthStepResult:
     outcome: MouthOutcome
-    sinker_force: np.ndarray  # オモリに働くハリス張力（時間平均, 竿の面の 2D）
+    sinker_force: np.ndarray  # オモリに働くハリス張力（時間平均, 3D）
     fish_forces: list  # [(作用点, 力)]（時間平均, 魚の面の 2D）
     eye_world: np.ndarray  # ハリの目（魚の面の 2D 座標）
     eye_velocity: np.ndarray
@@ -372,7 +372,7 @@ class GeometricPunctureMouth:
         eye_v3 = v_mouth - mc.depth_rate * e1
         eye = fr.mouth2 - mc.depth * fr.e1_2 + mc.lateral * fr.e2_2
         eye_v = fish.body.point_velocity(fr.mouth2) - mc.depth_rate * fr.e1_2
-        f_sinker = f_sinker3[:2].copy()
+        f_sinker = f_sinker3.copy()
         f_fish = fr.plane.to_plane(-f_sinker3)
         result = MouthStepResult(outcome, f_sinker, [(fr.mouth2, f_fish)], eye, eye_v, t_mag, eye3, eye_v3)
 
@@ -562,7 +562,7 @@ class GeometricPunctureMouth:
             fish_forces.append((fr.unpoint(contact), to2(f_fish_acc / n_done)))
         eye2 = fr.unpoint(eye_w)
         eye_v2 = to2(eye_v)
-        return MouthStepResult(outcome, (f_sink_acc / n_done)[:2].copy(), fish_forces, eye2, eye_v2, t_mag, eye_w, eye_v)
+        return MouthStepResult(outcome, (f_sink_acc / n_done).copy(), fish_forces, eye2, eye_v2, t_mag, eye_w, eye_v)
 
 
 # ---------------------------------------------------------------------------

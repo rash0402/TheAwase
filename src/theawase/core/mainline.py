@@ -52,10 +52,10 @@ class SinkingLine:
         self.tip_tension = 0.0  # 竿側の端の張力 [N]
         self.peak_tension = 0.0
         n = self.n_links - 1
-        self.x = np.zeros((n, 2))
-        self.v = np.zeros((n, 2))
+        self.x = np.zeros((n, 3))  # 3D（x 沖, y 上, z 右）
+        self.v = np.zeros((n, 3))
         self._cache = None
-        self.force_a = np.zeros(2)  # ウキ足に働く力 [N]
+        self.force_a = np.zeros(3)  # ウキ足に働く力 [N]
 
     # ------------------------------------------------------------------
     @property
@@ -69,12 +69,12 @@ class SinkingLine:
 
     def place(self, path: list[np.ndarray]) -> None:
         """折れ線 path（ウキ足 → … → 竿先）に沿って内部の質点を等間隔に置く。静止状態から始める。"""
-        pts = np.array(path, dtype=float)
+        pts = np.array([p if len(p) == 3 else (p[0], p[1], 0.0) for p in path], dtype=float)
         seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
         s = np.concatenate(([0.0], np.cumsum(seg)))
         total = s[-1]
         targets = np.linspace(0.0, total, self.n_links + 1)[1:-1]
-        self.x = np.column_stack((np.interp(targets, s, pts[:, 0]), np.interp(targets, s, pts[:, 1])))
+        self.x = np.column_stack([np.interp(targets, s, pts[:, k]) for k in range(3)])
         self.v = np.zeros_like(self.x)
 
     def points(self, pa: np.ndarray, pb: np.ndarray) -> np.ndarray:
@@ -90,12 +90,12 @@ class SinkingLine:
         if self.broken:
             self.tension = self.tip_tension = 0.0
             self._cache = None
-            self.force_a = np.zeros(2)
-            return np.zeros(2), np.zeros(2)
+            self.force_a = np.zeros(3)
+            return np.zeros(3), np.zeros(3)
         P = np.vstack((pa, self.x, pb))
         V = np.vstack((va, self.v, vb))
         d = P[1:] - P[:-1]
-        ln = np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-12)
+        ln = np.maximum(np.sqrt(np.einsum("ij,ij->i", d, d)), 1e-12)
         u = d / ln[:, None]
         ext = ln - self.l0
         rate = np.einsum("ij,ij->i", V[1:] - V[:-1], u)
@@ -109,7 +109,7 @@ class SinkingLine:
         return self.force_a, -T[-1] * u[-1]
 
     def integrate(self, h: float, flow=None) -> None:
-        """flow: 点列 (n, 2) → 流速 (n, 2)。与えると抗力を水に対する相対速度で求める（None なら静水）。"""
+        """flow: 点列 (n, 3) → 流速 (n, 3)。与えると抗力を水に対する相対速度で求める（None なら静水）。"""
         if self._cache is None:
             return
         P, V, u, ln, ext, T = self._cache
@@ -125,7 +125,7 @@ class SinkingLine:
         # 質量（糸 + 水中の付加質量）
         m = self.m_line + wet * self.ca * self.rho_w * self.area * self.l0
         # 見かけ重量
-        f = np.zeros((n, 2))
+        f = np.zeros((n, 3))
         f[:, 1] = -(self.rho_line - wet * self.rho_w) * self.area * self.l0 * self.g
 
         # 区間の張力
@@ -135,12 +135,12 @@ class SinkingLine:
 
         # 抗力（質点の接線方向 = 両隣を結ぶ向き、係数は凍結）
         tan = P[2:] - P[:-2]
-        tan /= np.maximum(np.hypot(tan[:, 0], tan[:, 1]), 1e-12)[:, None]
+        tan /= np.maximum(np.sqrt(np.einsum("ij,ij->i", tan, tan)), 1e-12)[:, None]
         uw = flow(x) * wet[:, None] if flow is not None else 0.0
         vr = v - uw
         vpar_s = np.einsum("ij,ij->i", vr, tan)
         vperp = vr - vpar_s[:, None] * tan
-        sp_perp = np.hypot(vperp[:, 0], vperp[:, 1])
+        sp_perp = np.sqrt(np.einsum("ij,ij->i", vperp, vperp))
         if self.cd_a > 0.0:  # Re 依存（山邉ら 2005）
             re = np.clip(sp_perp * self.diameter / self.nu, 1.0, 1.0e4)
             cd = line_cd(re, self.cd_a, self.cd_b, self.white_floor)  # 低 Re（沈降）は円柱の実測が下限
@@ -149,7 +149,7 @@ class SinkingLine:
         c_n = 0.5 * rho_f * cd * self.diameter * self.l0 * sp_perp + 1e-9
         c_t = 0.5 * rho_f * self.cf_t * math.pi * self.diameter * self.l0 * np.abs(vpar_s) + 1e-9
         tt = np.einsum("ni,nj->nij", tan, tan)
-        eye = np.eye(2)[None, :, :]
+        eye = np.eye(3)[None, :, :]
         C = c_n[:, None, None] * (eye - tt) + c_t[:, None, None] * tt
         f -= np.einsum("nij,nj->ni", C, vr)
 
@@ -168,14 +168,14 @@ class SinkingLine:
         rhs -= h * kv[:-1]
         rhs *= h
 
-        A = np.zeros((2 * n, 2 * n))
+        A = np.zeros((3 * n, 3 * n))
         for i in range(n):
-            blk = m[i] * np.eye(2) + h * C[i] + G[i] + G[i + 1]
-            A[2 * i:2 * i + 2, 2 * i:2 * i + 2] = blk
+            blk = m[i] * np.eye(3) + h * C[i] + G[i] + G[i + 1]
+            A[3 * i:3 * i + 3, 3 * i:3 * i + 3] = blk
             if i + 1 < n:
-                A[2 * i:2 * i + 2, 2 * i + 2:2 * i + 4] = -G[i + 1]
-                A[2 * i + 2:2 * i + 4, 2 * i:2 * i + 2] = -G[i + 1]
-        dv = np.linalg.solve(A, rhs.reshape(-1)).reshape(n, 2)
+                A[3 * i:3 * i + 3, 3 * i + 3:3 * i + 6] = -G[i + 1]
+                A[3 * i + 3:3 * i + 6, 3 * i:3 * i + 3] = -G[i + 1]
+        dv = np.linalg.solve(A, rhs.reshape(-1)).reshape(n, 3)
         self.v = v + dv
         self.x = x + h * self.v
 
@@ -192,7 +192,7 @@ class StraightLine:
 
     def __init__(self, tether):
         self.t = tether
-        self.force_a = np.zeros(2)
+        self.force_a = np.zeros(3)
         self.tip_tension = 0.0
 
     def __getattr__(self, name):
@@ -207,7 +207,7 @@ class StraightLine:
         pass
 
     def points(self, pa, pb):
-        return np.zeros((0, 2))  # 形は描画側で決める（render.main_line_points）
+        return np.zeros((0, 3))  # 形は描画側で決める（render.main_line_points）
 
     def check_break(self) -> bool:
         return self.t.check_break()
