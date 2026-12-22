@@ -63,7 +63,9 @@ def test_v7_timing_orders_outcomes():
     assert res["good"]["hooked"] >= n // 2 + 1
     # 遅すぎ（1.5 s）は、飲み込んだ魚の喉掛かりを除けばほぼ空振り。刻み（咥えたまま長く処理する、2026-12-20 追加）で
     # 保持が延びた魚にはまだ口掛かりしうるので、口掛かりは 1 回まで許す（10 シード中 1 回、喉掛かりは 2 回）
-    assert res["late"]["miss"] + res["late"]["throat"] >= n - 1 and res["late"]["hooked"] <= 1
+    # 2026-12-22 にエサ落ち目盛りを実釣の目安（トップの付け根から 1/3）へ下げてオモリが重くなり、
+    # 遅すぎでも口掛かりが 10 回中 2 回出るようになった（長く咥えている魚）。大半が空振り・喉掛かりであればよい
+    assert res["late"]["miss"] + res["late"]["throat"] >= n - 2 and res["late"]["hooked"] <= 2
     assert res["good"]["throat"] == 0
 
 

@@ -424,6 +424,52 @@ class PhotoHeraArtist:
             pygame.draw.circle(surf, outline_color, (int(mx), int(my)), 3)
 
 
+    def draw_closeup(self, surf: pygame.Surface, view: pygame.Rect, mouth_screen, psi: float, scale: float,
+                     t: float, state: str = "回遊", gape: float = 0.005, gape_rest: float = 0.005,
+                     gape_max: float = 0.015) -> None:
+        """拡大図用: 口先が mouth_screen に来るように、view に入る部分だけを切り出して描く。
+
+        拡大率が高いと魚全体は数千 px になるので、画面に入る範囲だけを回してから貼る。
+        体の曲げは頭まわりには効かないので省く。scale は 64 段階ほどに丸めて縮小画像をキャッシュする。
+        """
+        self._update_weights(t, state, gape, gape_rest, gape_max)
+        self._psi_last, self._t_last = psi, t
+        Lpx = self.length * scale
+        wpx = int(round(16 * 1.06 ** round(math.log(max(Lpx, 16) / 16.0) / math.log(1.06))))
+        zoom = wpx / self.W
+        g = self._w["suck"]
+        pose = "suck" if g > 0.5 else ("approach" if self._w["approach"] > 0.5 else "side")
+        key = ("closeup", pose, wpx)
+        big = self._scaled.get(key)
+        if big is None:
+            for k in [k for k in self._scaled if k[0] == "closeup"]:
+                del self._scaled[k]  # 大きい画像は 1 枚だけ持つ
+            h = max(1, int(round(self.H * zoom)))
+            big = pygame.transform.smoothscale(self.base[pose], (wpx, h))
+            self._scaled[key] = big
+        facing_left = math.cos(psi) < 0.0
+        pitch = math.atan2(math.sin(psi), abs(math.cos(psi)))
+        deg = math.degrees(pitch) * (1.0 if not facing_left else -1.0)
+        th = math.radians(deg)
+        # 画面上の「口先 → 拡大図の中心」を、回転・反転を戻した画像座標へ
+        cx, cy = view.center
+        dx, dy = cx - mouth_screen[0], cy - mouth_screen[1]
+        ux = dx * math.cos(th) - dy * math.sin(th)
+        uy = dx * math.sin(th) + dy * math.cos(th)
+        if not facing_left:
+            ux = -ux
+        sx = self.nose[0] * zoom + ux
+        sy = self.nose[1] * zoom + uy
+        D = int(math.hypot(view.w, view.h)) + 4
+        crop = pygame.Surface((D, D), pygame.SRCALPHA)
+        crop.blit(big, (int(round(D / 2 - sx)), int(round(D / 2 - sy))))
+        if not facing_left:
+            crop = pygame.transform.flip(crop, True, False)
+        if abs(deg) > 0.3:
+            crop = pygame.transform.rotate(crop, deg)
+        surf.blit(crop, crop.get_rect(center=view.center))
+
+
 def make_artist(length_m: float, depth_m: float):
     """画像があれば画像スプライト、なければ手続き生成の絵を使う。"""
     d = find_asset_dir()

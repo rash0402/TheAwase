@@ -18,7 +18,7 @@ from PIL import Image
 from scipy import ndimage as ndi
 
 
-def cut(img: np.ndarray, box=None, thresh=10.0, halo=3, texture=3.0, feather=1.5, keep="largest", min_x=None):
+def cut(img: np.ndarray, box=None, thresh=10.0, halo=4, texture=3.0, rim_px=7, feather=1.5, keep="largest", min_x=None):
     """背景色からの距離で前景を取り、外周の白い光輪（halo）を削って透過画像を返す。"""
     if box is not None:
         x0, y0, x1, y1 = box
@@ -57,10 +57,13 @@ def cut(img: np.ndarray, box=None, thresh=10.0, halo=3, texture=3.0, feather=1.5
     fg = ndi.binary_fill_holes(fg)
     # 縁に残った白っぽい光輪の色を内側の色で置き換える（数画素ぶん）
     rgb = f.copy()
-    inner = ndi.binary_erosion(fg, iterations=4)
+    # 拡大図で縁の白い光輪が目立たないよう、縁から rim 画素ぶんは内側の色で置き換える
+    inner = ndi.binary_erosion(fg, iterations=rim_px)
     _, (iy, ix) = ndi.distance_transform_edt(~inner, return_indices=True)
-    rim = fg & ~inner
-    rgb[rim] = 0.5 * rgb[rim] + 0.5 * f[iy[rim], ix[rim]]
+    band = ~inner
+    dist_in = ndi.distance_transform_edt(fg)
+    wgt = np.clip(1.0 - dist_in / rim_px, 0.0, 1.0)[..., None]
+    rgb[band] = ((1 - wgt) * rgb + wgt * f[iy, ix])[band]
     alpha = ndi.gaussian_filter(fg.astype(np.float32), feather)
     alpha = np.clip((alpha - 0.15) / 0.7, 0, 1)
     ys, xs = np.nonzero(alpha > 0.01)

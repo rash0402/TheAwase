@@ -267,7 +267,7 @@ class FloatParams:
     top_segment: str = P("top", "-")
     mark_spacing: float = P(0.010, "m", status="placeholder")
     slice_length: float = P(0.004, "m", status="ext")
-    exposure_marks_unbaited: float = P(13.0, "-", status="ext")  # エサ無しのトップ露出 → オモリ自動計算
+    exposure_marks_unbaited: float = P(10.0, "-", status="ext")  # エサ無しのトップ露出 → オモリ自動計算。エサ落ち目盛りは「トップの付け根から 3 分の 1 くらい上」（マルキユー、経験則）
     added_mass_coeff_normal: float = P(1.0, "-", status="standard")  # 円柱
     # 軸方向の付加質量 / 排水質量。細長比約 15 の回転楕円体で 0.01〜0.02（Lamb の表、要原典確認）。
     # 2026-12-21 に 0.05 → 0.015（調査レポート「ヘラブナのアタリとウキ挙動」§5-9）
