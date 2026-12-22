@@ -394,7 +394,7 @@ class GroundbaitParams:
 
     enabled: bool = P(True, "-", status="ext")  # False で粒子なし（サワリの狙いはエサの手前の決め打ちに戻る）
     on_upper: bool = P(True, "-", status="ext")  # 上バリがバラケ、下バリが食わせ（セット釣り）
-    upper_dissolve_factor: float = P(5.0, "-", status="placeholder")  # バラケのほどける速さ（bait.dissolve_rate に対する倍率）。径 8 mm が約 80 s で落ちる
+    upper_dissolve_factor: float = P(3.0, "-", status="placeholder")  # バラケのほどける速さ（bait.dissolve_rate に対する倍率）。待つだけなら径 8 mm が約 2 分半で落ちる（調査メモ §7.23）
     lower_dissolve_factor: float = P(0.2, "-", status="placeholder")  # 食わせ（グルテン・ウドン等）は持ちがよく、ほとんど溶けない［経験則］
     release_fraction: float = P(0.9, "-", status="placeholder")  # ほどけた体積のうち粒子になる割合（残りはその場で溶けて匂い）
     parcel_volume: float = P(1.5e-9, "m^3", status="ext")  # 代表粒子 1 個が表す体積（径 8 mm のエサの約 1/180）
@@ -467,6 +467,8 @@ class ContactParams:
     front_alarm_prob: float = P(0.5, "-", status="placeholder")
     # 吐いた・抜けた直後のその魚とそのハリスは接触にしない（ハリスは口から出ていく途中で、体の脇を回る経路ではない）
     release_grace: float = P(0.5, "s", status="ext")
+    # 触れた点の外向きの法線が、竿の面の中で糸を押し出す向きにこの割合（余弦）も向いていなければ、横腹に触れたとみて体の脇を滑らせる
+    side_normal_cos: float = P(0.2, "-", status="placeholder")
 
 
 @dataclass(frozen=True)

@@ -538,6 +538,8 @@ class World:
         魚体は自分の面の中の楕円体（半軸 = 体長/2・体高/2・体幅/2 × hull_scale、plane.py で 3D に置く）。
         区間上で楕円体に最も深く入る点 P* を、竿の面の中で区間に垂直に、近い側の表面まで押し出した点 q を
         糸が通るとみなす（摩擦なしの滑車）。近い側は楕円体の表面の外向きの法線で決める（触れた瞬間の押しのけ量は 0）。
+        横腹に触れた糸（法線がほぼ面に垂直で、side_normal_cos 未満しか面内を向かない）は、面内で押し出すと
+        わずかに触れただけで体高・体長の側へ数 mm 跳ぶ。このときは体の脇を滑っているとみなし、離れるまで接触にしない。
         魚が斜めを向くと断面の中心は魚の中心とずれるので、魚の中心から見た側で選ぶと糸が体の反対側へ瞬間移動する。
         魚の運動量は糸の張力より桁違いに大きいので、接触は糸の経路を決める変位の拘束として扱う（調査レポート「ヘラブナのアタリとウキ挙動」§2.4）。
         端（エサ・オモリ）が体の中にあるとき（口元のエサなど）は口の扱いに任せて接触にしない。
@@ -555,7 +557,7 @@ class World:
             return None
         fp = self.params.fish
         semi = cp.hull_scale * np.array([0.5 * fp.length, 0.5 * fp.body_depth, 0.5 * fp.body_width])
-        n2 = np.array([-d2[1], d2[0], 0.0]) / max(math.hypot(d2[0], d2[1]), 1e-12)  # 区間に垂直な鉛直面内の向き（予備）
+        n2 = np.array([-d2[1], d2[0], 0.0]) / max(math.hypot(d2[0], d2[1]), 1e-12)  # 区間に垂直な鉛直面内の向き
         best = None
         grace = self.params.contact.release_grace
         for f in self.fish:
@@ -589,6 +591,11 @@ class World:
             qn = E @ nn
             if float(qs @ qn) < 0.0:
                 nn, qn = -n2, -qn
+            if key is not None and (key, f.name) not in self._touching:
+                grad = E.T @ qs  # 触れた点での外向きの法線（正規化前）
+                if float(grad @ nn) < cp.side_normal_cos * math.sqrt(float(grad @ grad)):
+                    self._beside.add((key, f.name))  # 横腹に触れた: 体の脇を滑る
+                    continue
             A, B = float(qn @ qn), 2.0 * float(qs @ qn)
             lam = (-B + math.sqrt(B * B - 4.0 * A * (rho2 - 1.0))) / (2.0 * A)
             if best is None or lam > best[3]:
@@ -901,6 +908,8 @@ class World:
                     # 魚の面の回転軸を口に合わせる（取り込みの瞬間、口とエサは竿の面上で一致する）。
                     # 口座標の背側は左向きの魚では 2D 法線の逆（hooking.mouth_frame）
                     f.plane.anchor(float(f.body.mouth()[0]), float(b.pos[0]), float(b.pos[2]))
+                    # 口合わせで魚体が横へずれて（面外のずれの分）重なった糸は、体の脇にあるとみなす（離れれば自動で外れる）
+                    self._beside.update((k, f.name) for k in (*(x.name for x in self.baits), "_float_sinker"))
                     # 咥えた後に向きを変える量（魚体の中心まわり）。オモリの真下から離れていれば糸が口の横から来る
                     ts = p.fish.turn_spread
                     f.yaw_target = f.plane.yaw + (float(self._yaw_rng.uniform(-ts, ts)) if ts > 0.0 else 0.0)
