@@ -100,11 +100,14 @@ class SuctionParams:
     kappa: float = P(2.8, "-", status="derived")
     xi_max: float = P(2.0, "-", status="derived")
     angular_exponent: float = P(2.0, "-", status="placeholder")
-    duration: float = P(0.12, "s", status="placeholder")
+    # 吸い込み開始から流れが弱まり始めるまで。close_time と合わせて 0.26 s（コイの取り込み相 0.26 ± 0.04 s, Provini et al. 2022）
+    duration: float = P(0.23, "s", status="derived")
     cavity_length: float = P(0.03, "m", status="placeholder")
     cavity_radius: float = P(0.008, "m", status="placeholder")
     protrusion_max: float = P(0.006, "m", status="placeholder")
     # --- 拡張 ---
+    # 流速のピークの後に続く流れ（U_max に対する比）。キンギョは高い流速が残りの間続くことが多い（Staab et al. 2012）。値は仮置き
+    flow_sustain: float = P(0.7, "-", status="placeholder")
     mouth_width: float | None = P(None, "m", status="ext")  # W_m（None なら gape_max、文書 §3.2）
     close_time: float = P(0.03, "s", status="placeholder")  # 吸い込み終了→保持開口 G_h まで閉じる時間
     window_start: float = P(1.5, "-", status="ext")  # 窓関数 S(ξ) を下げ始める ξ（文書 §3.3 の例）
