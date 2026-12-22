@@ -547,7 +547,6 @@ class World:
         seg = math.sqrt(float(d2 @ d2))
         if seg < 1e-6:
             return None
-        t_seg = d2 / seg
         fp = self.params.fish
         semi = cp.hull_scale * np.array([0.5 * fp.length, 0.5 * fp.body_depth, 0.5 * fp.body_width])
         n2 = np.array([-d2[1], d2[0], 0.0]) / max(math.hypot(d2[0], d2[1]), 1e-12)  # 区間に垂直な鉛直面内の向き（予備）
@@ -573,15 +572,12 @@ class World:
             if rho2 >= 1.0:
                 continue
             p_star = pa + s_star * d2
-            # 押し出す向き: 区間に垂直で、魚の中心から遠ざかる向き（3D）
-            wv = p_star - c3
-            wv = wv - float(wv @ t_seg) * t_seg
-            wn = math.sqrt(float(wv @ wv))
-            if wn > 1e-9:
-                nn = wv / wn
-            else:
-                nn = n2
+            # 押し出す向き: 区間に垂直な鉛直面内の向き n2 のうち、近い側の表面へ向かう側（楕円体の正規化座標で
+            # qs と同じ側）。魚の中心から見た側で選ぶと、魚が斜めを向いたとき糸が体の反対側へ瞬間移動する
+            nn = n2
             qn = E @ nn
+            if float(qs @ qn) < 0.0:
+                nn, qn = -n2, -qn
             A, B = float(qn @ qn), 2.0 * float(qs @ qn)
             lam = (-B + math.sqrt(B * B - 4.0 * A * (rho2 - 1.0))) / (2.0 * A)
             if best is None or lam > best[3]:

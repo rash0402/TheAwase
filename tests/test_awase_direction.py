@@ -165,3 +165,19 @@ def test_yaw_zero_matches_default_geometry_outcome():
         if r == "hooked":
             site = next(e.detail["site"] for e in w.events if e.kind == "hooked")
             assert site == "upper"
+
+
+def test_overview_camera_projects_right_as_right():
+    """全体図の透視投影: 釣り人から見て右（+z）は画面の右、沖ほど上、カメラの後ろは描かない。"""
+    from theawase.game.camera3d import PerspectiveCamera, yaw_text
+
+    cam = PerspectiveCamera(np.array([-2.0, 1.7, 0.0]), np.array([4.5, -0.35, 0.0]), 470.0, (320.0, 85.0))
+    c = cam.project((4.5, -0.35, 0.0))
+    assert c == pytest.approx((320.0, 85.0))
+    r = cam.project((4.5, -0.35, 0.5))
+    assert r[0] > c[0] + 10
+    near, far = cam.project((2.0, 0.0, 0.0)), cam.project((6.0, 0.0, 0.0))
+    assert far[1] < near[1]
+    assert cam.project((-3.0, 1.7, 0.0)) is None
+    assert cam.horizon_y() < far[1]
+    assert yaw_text(0.2).startswith("右") and yaw_text(-0.2).startswith("左") and yaw_text(0.0) == "正面"
