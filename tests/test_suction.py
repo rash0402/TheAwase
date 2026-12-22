@@ -92,7 +92,7 @@ def _free_bait(params, d0):
     p = params.override({"bait": {"diameter": 0.004, "density": params.env.rho_w}, "hook": {"mass": 1e-12}})
     s = _suction(p)
     b = BaitHook("b", p.hook, p.bait, True, p.env)
-    b.pos = np.array([d0, 0.0])
+    b.pos = np.array([d0, 0.0, 0.0])  # エサは 3D（魚の面 z = 0）
     return p, s, b
 
 
@@ -106,7 +106,7 @@ def test_v1_neutral_bait_ingested_in_about_50ms(params):
     peak = {"pressure_gradient": 0.0, "added_mass_reaction": 0.0, "drag": 0.0}
     while b.pos[0] > 0.0 and t < 0.2:
         s.step(dt)
-        a = b.acceleration(np.zeros(2), s.flow_at(b.pos, mouth, e1), dt, _grad(s, b.pos, mouth, e1))
+        a = b.acceleration(np.zeros(2), s.flow_at(b.pos[:2], mouth, e1), dt, _grad(s, b.pos[:2], mouth, e1))
         b.integrate(a, dt)
         t += dt
         for k in peak:
@@ -129,7 +129,7 @@ def test_v2_force_breakdown_on_fixed_bait(params):
     dt, best = 1e-4, None
     while s.phase is SuctionPhase.SUCTION:
         s.step(dt)
-        b.acceleration(np.zeros(2), s.flow_at(b.pos, mouth, e1), dt, _grad(s, b.pos, mouth, e1))
+        b.acceleration(np.zeros(2), s.flow_at(b.pos[:2], mouth, e1), dt, _grad(s, b.pos[:2], mouth, e1))
         b.vel[:] = 0.0  # 固定
         f = {k: abs(b.last_forces[k][0]) for k in ("pressure_gradient", "added_mass_reaction", "drag")}
         tot = sum(f.values())

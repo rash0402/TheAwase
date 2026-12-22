@@ -32,10 +32,10 @@ class PointBody:
     def __init__(self, name: str, env: EnvParams):
         self.name = name
         self.env = env
-        self.pos = np.zeros(2)
-        self.vel = np.zeros(2)
+        self.pos = np.zeros(3)  # 3D（x 沖, y 上, z 釣り人から見て右）
+        self.vel = np.zeros(3)
         self._u_prev: np.ndarray | None = None
-        self.water_velocity = np.zeros(2)
+        self.water_velocity = np.zeros(3)
         self.last_forces: dict[str, np.ndarray] = {}
 
     @property
@@ -65,21 +65,27 @@ class PointBody:
             out["pressure_gradient"] = rho * v_disp * du
             out["added_mass_reaction"] = self.added_mass_coeff * rho * v_disp * du
         else:
-            out["pressure_gradient"] = np.zeros(2)
-            out["added_mass_reaction"] = np.zeros(2)
+            out["pressure_gradient"] = np.zeros(3)
+            out["added_mass_reaction"] = np.zeros(3)
         self._u_prev = u.copy()
         self.water_velocity = u
         v_rel = self.vel - u
         if self.fixed_cd is not None:
-            speed = math.hypot(v_rel[0], v_rel[1])
+            speed = math.sqrt(float(v_rel @ v_rel))
             r = self.drag_radius
             out["drag"] = -0.5 * rho * self.fixed_cd * math.pi * r * r * speed * v_rel
         else:
             out["drag"] = fluid.sphere_drag(v_rel, self.drag_radius, rho, env.nu_w, self.drag_shape_factor)
-        out["weight"] = np.array([0.0, -(self.mass - rho * v_disp) * env.g])
+        out["weight"] = np.array([0.0, -(self.mass - rho * v_disp) * env.g, 0.0])
         return out
 
     def acceleration(self, external: np.ndarray, u: np.ndarray, dt: float, grad_u: np.ndarray | None = None) -> np.ndarray:
+        # 2D（z = 0 の面）で与えられた外力・流速・流速勾配は 3D に埋め込む
+        external, u = _pad3(external), _pad3(u)
+        if grad_u is not None and grad_u.shape != (3, 3):
+            g3 = np.zeros((3, 3))
+            g3[:2, :2] = grad_u
+            grad_u = g3
         forces = self.fluid_forces(u, dt, grad_u)
         self.last_forces = forces
         total = forces["pressure_gradient"] + forces["added_mass_reaction"] + forces["drag"] + forces["weight"] + external
@@ -88,6 +94,11 @@ class PointBody:
     def integrate(self, acc: np.ndarray, dt: float) -> None:
         self.vel += acc * dt
         self.pos += self.vel * dt
+
+
+def _pad3(v) -> np.ndarray:
+    v = np.asarray(v, dtype=float)
+    return v if len(v) == 3 else np.array([v[0], v[1], 0.0])
 
 
 class Sinker(PointBody):
@@ -171,7 +182,8 @@ class BaitHook(PointBody):
         if self.bait_volume <= 0.0:
             self.dissolve_rate = 0.0
             return False
-        rel = float(math.hypot(*(self.vel - self.water_velocity)))
+        dv = self.vel - self.water_velocity
+        rel = math.sqrt(float(dv @ dv))
         rate = self.dissolve_factor * self.bait_p.dissolve_rate * self.bait_volume * (1.0 + rel / self.bait_p.dissolve_flow_ref)
         self.dissolve_rate = rate
         self.bait_volume -= rate * dt

@@ -134,14 +134,14 @@ def test_fish_flow_reaches_harisu_drag():
         tether = w.harisu["lower"]
         pa, pb = w.sinker.pos.copy(), w.baits[1].pos.copy()
         f = w.fish[0]
-        f.body.pos = 0.5 * (pa + pb) + np.array([f.body.sphere_radius + 0.03, 0.0])  # 中点の 3 cm 脇
+        f.body.pos = 0.5 * (pa + pb)[:2] + np.array([f.body.sphere_radius + 0.03, 0.0])  # 中点の 3 cm 脇
         f.body.vel = np.array([-0.10, 0.0])  # 糸へ向かって 10 cm/s
         z = np.zeros(2)
         da, db = w._morison(tether, z, z, pa, pb)
-        return np.hypot(*da) + np.hypot(*db), w.water_velocity_many(np.array([0.5 * (pa + pb)]))[0]
+        return np.linalg.norm(da) + np.linalg.norm(db), w.water_velocity_many(np.array([0.5 * (pa + pb)]))[0]
 
     full, u_mid = drag_with()
-    assert np.hypot(*u_mid) > 1e-3  # 中点で 1 mm/s 以上の流れ
+    assert np.linalg.norm(u_mid) > 1e-3  # 中点で 1 mm/s 以上の流れ
     assert full > 0.0
     still, _ = drag_with(tether_water_flow=False)
     assert still == 0.0

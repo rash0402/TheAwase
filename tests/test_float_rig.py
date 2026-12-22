@@ -118,5 +118,5 @@ def test_sinking_main_line_drift_is_slow():
     drift = x0 - w.float.pos[0]
     assert 0.0 < drift < 0.22  # 旧モデルは約 0.30 m
     tip = w.rod.tip()
-    chord = float(np.hypot(*(w.float.point(w.main_attach_s) - tip)))
+    chord = float(np.linalg.norm(w.float.point(w.main_attach_s) - tip))
     assert w.main_line.rest_length - chord < 0.28  # 竿を 0.3 rad 立てて取れるたるみの範囲

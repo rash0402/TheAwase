@@ -103,21 +103,24 @@ def test_line_beside_body_is_not_pushed_when_grace_ends():
     mid = 0.5 * (pa + pb)
     f.plane = FishPlane(0.0, float(mid[0]))
     f.body.psi = 0.0
-    f.body.pos = mid.copy()
+    f.body.pos = mid[:2].copy()
     w._released_at[("lower", f.name)] = w.t
     assert w._contact_detour(pa, pb, "lower") is None
     w.t += w.params.contact.release_grace + 0.01
     assert w._contact_detour(pa, pb, "lower") is None
-    f.body.pos = mid + np.array([1.0, 0.0])  # いったん離れる
+    f.body.pos = mid[:2] + np.array([1.0, 0.0])  # いったん離れる
     assert w._contact_detour(pa, pb, "lower") is None
-    f.body.pos = mid.copy()
+    f.body.pos = mid[:2].copy()
     assert w._contact_detour(pa, pb, "lower") is not None
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("seed", [9])
+@pytest.mark.parametrize("seed", [14])
 def test_bait_in_mouth_stays_with_fish(seed):
-    """自然な寄りの 1 投: 咥えられたエサが魚の口から離れていかない（以前は 3.7 秒で約 0.9 m 離れた）。"""
+    """自然な寄りの 1 投: 咥えられたエサが魚の口から離れていかない（以前は 3.7 秒で約 0.9 m 離れた）。
+
+    仕掛けを 3D にした後（2026-12-22）はシード 9 で 8.6 s までに咥えないので、5.8 s から咥えるシード 14 を使う。
+    """
     w = World(CoreParams().override({"sim": {"seed": seed}}))
     w.set_activity(0.5)
     held = 0
@@ -126,5 +129,5 @@ def test_bait_in_mouth_stays_with_fish(seed):
         for f in w.fish:
             if f.held is not None:
                 held += 1
-                assert math.hypot(*(f.held.pos - f.body.mouth())) < 0.05
+                assert np.linalg.norm(f.held.pos - w.mouth3(f)) < 0.05
     assert held > 0

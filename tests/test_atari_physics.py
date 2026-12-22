@@ -91,9 +91,9 @@ def test_wake_reaches_line_drag_and_can_be_disabled():
         da, db = w._morison(w.harisu["lower"], z, z, w.sinker.pos, w.baits[1].pos)
         if enabled:
             assert u[0] > 1e-3
-            assert np.hypot(*da) + np.hypot(*db) > 0.0
+            assert np.linalg.norm(da) + np.linalg.norm(db) > 0.0
         else:
-            assert np.hypot(*u) < 1e-6
+            assert np.linalg.norm(u) < 1e-6
 
 
 def test_respiration_pulls_water_into_mouth():
@@ -123,7 +123,7 @@ def _fish_across_lower_harisu(w, lateral: float = 0.0):
     f.body.psi = 0.0
     f.body.omega = 0.0
     f.body.vel[:] = 0.0
-    f.body.pos = mid + np.array([lateral, 0.0])
+    f.body.pos = mid[:2] + np.array([lateral, 0.0])
     return f
 
 
@@ -142,7 +142,7 @@ def test_contact_detour_lengthens_harisu_and_emits_touch():
     w._contact_used = set()
     t = w.harisu["lower"]
     fa, fb = w._tether_force(t, "lower", pa, np.zeros(2), pb, np.zeros(2), ext)
-    straight = w.harisu["lower"].stiffness * max(np.hypot(*(pb - pa)) - t.rest_length, 0.0)
+    straight = w.harisu["lower"].stiffness * max(np.linalg.norm(pb - pa) - t.rest_length, 0.0)
     assert t.tension > straight + 1e-3
     assert ext[f.name]  # 反力は魚へ
     assert any(e.kind == "line_touch" for e in w.events)
@@ -162,7 +162,7 @@ def test_fish_swimming_through_harisu_pulls_float_down():
     h0 = w.float.exposure_marks()
     mid = 0.5 * (w.sinker.pos + w.baits[1].pos)
     v = 0.10
-    start = mid + np.array([-0.35, 0.0])
+    start = mid[:2] + np.array([-0.35, 0.0])
     f.plane = FishPlane(0.0, float(mid[0]))
     hs = []
     for k in range(int(7.0 / v / 1e-3) // 1):
@@ -278,7 +278,8 @@ def test_tsun_sink_matches_inertial_estimate():
 def test_crowding_brings_line_touches():
     """寄りの密度（fish.count）を上げると、体が糸に触れる出来事が出る（1 尾では出ない）。§3 の検証項目。
 
-    接触は魚の動きしだいで、6 尾・15 s で出るのは 12 シード中 4 シード（2026-12-22）。以前はシード 0〜3 のうち
+    接触は魚の動きしだいで、6 尾・15 s で出るのは 12 シード中 4 シード（2026-12-22）。仕掛けを 3D にし、匂いと狙いを
+    3D の距離で測るようにした後は 12 シード中 2 シード（5, 8）。以前はシード 0〜3 のうち
     2 つで出ていたが、体の脇にある糸を途中から押し出す瞬間移動（§7.22）を数えたものだったので、シードを取り直した。
     どの接触も押しのけ量ほぼ 0 から始まる（始まらなければ糸が瞬間移動している）。
     """

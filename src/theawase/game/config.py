@@ -15,9 +15,9 @@ DEFAULT_PATH = Path(__file__).resolve().parents[3] / "params" / "game.yaml"
 class InputConfig:
     sensitivity: float = 350.0  # マウス感度: 竿 1 rad あたりのマウス移動量 [px]（小さいほど少ない動きで竿が立つ）
     rest_band: float = 14.0  # 竿掛けの遊び: 構えた高さから上下この px までは竿が動かない
-    # 手前引き: マウスの左右で手元を前後に動かす。手元 1 m あたりのマウス移動量 [px]（左が釣り人側）。0 で無効
-    pull_sensitivity: float = 500.0
-    pull_band: float = 14.0  # 左右この px までは手元が動かない
+    # 左右の振り: マウスの左右で竿を左右に振る。竿 1 rad あたりのマウス移動量 [px]（右が釣り人から見て右）。0 で無効
+    yaw_sensitivity: float = 350.0
+    yaw_band: float = 14.0  # 構えた位置から左右この px までは竿が振れない
 
 
 def load_game_config(path: str | Path | None = None) -> tuple[InputConfig, SessionConfig]:

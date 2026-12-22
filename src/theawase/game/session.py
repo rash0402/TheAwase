@@ -29,12 +29,7 @@ class SessionConfig:
     angle_min_offset: float = -0.15  # 竿角の下限（既定角からの差）[rad]
     angle_max_offset: float = 1.0  # 竿角の上限（既定角からの差）[rad]
     activity: float = 0.5  # 魚の活性 a ∈ [0, 1] の初期値（ゲーム画面の活性バーで変えられる）
-    # 手前引き（手元を釣り人側へ引く）でもアワセとみなす: trigger_window 秒以内に trigger_pull [m] 以上、
-    # 引いている最中の速さが trigger_pull_rate [m/s] 以上
-    trigger_pull: float = 0.08
-    trigger_pull_rate: float = 0.3
-    pull_min: float = -0.4  # 手元の前後位置の下限（構えた位置からの差, 負が釣り人側）[m]
-    pull_max: float = 0.1  # 上限 [m]
+    yaw_limit: float = 0.8  # 竿を左右に振れる角の上限（構えた向きからの差の絶対値）[rad]
     activity_step: float = 0.1  # 活性バーの 1 回の操作での変化量
 
 
@@ -66,50 +61,72 @@ class RoundResult:
     title: str
     subtitle: str
     details: list[str] = field(default_factory=list)
+    awase_lift: float = 0.0  # 合わせで竿を立てた量 [rad]（開始から結果確定まで）
+    awase_yaw: float = 0.0  # 合わせで竿を左右に振った量 [rad]（+ が釣り人から見て右）
+
+
+def direction_text(lift: float, yaw: float) -> str:
+    """合わせの向きの言葉（真上・右斜め上・右など）。角度は鉛直から左右へ測る。"""
+    if math.hypot(lift, yaw) < 1e-3:
+        return "—"
+    deg = math.degrees(math.atan2(yaw, max(lift, 0.0)))
+    side = "右" if deg > 0 else "左"
+    a = abs(deg)
+    if a < 15.0:
+        return "真上"
+    if a < 70.0:
+        return f"{side}斜め上（{a:.0f}°）"
+    return f"{side}（横）"
 
 
 class AwaseDetector:
-    """竿の仰角の履歴から「合わせた」瞬間を検出する。"""
+    """竿の角度の履歴（仰角 angle と左右の振り yaw の時系列）から「合わせた」瞬間を検出する。
 
-    def __init__(self, cfg: SessionConfig):
+    入力元（マウス・将来のスマートフォンの姿勢センサーなど）には依存しない。合わせとみなすのは
+    竿を「立てる」動き（仰角が増える）と、構えた向きから「振り出す」動き（|yaw| が増える）だけで、
+    竿を下げる・振った竿を戻す動きは数えない。両方を同時に行う斜め合わせは、二つの量を足して判定する。
+    """
+
+    def __init__(self, cfg: SessionConfig, rest_angle: float | None = None):
         self.cfg = cfg
-        self.hist: collections.deque[tuple[float, float]] = collections.deque()
-        self.pull_hist: collections.deque[tuple[float, float]] = collections.deque()
+        # 構えた仰角（竿掛け）。与えると、それより下での上げ下げ（下げた竿を構えに戻すなど）は数えない
+        self.rest_angle = rest_angle
+        self.hist: collections.deque[tuple[float, float, float]] = collections.deque()
 
     def reset(self) -> None:
         self.hist.clear()
-        self.pull_hist: collections.deque[tuple[float, float]] = collections.deque()
 
-    def feed_pull(self, t: float, pull: float) -> float | None:
-        """手元の前後位置（負が釣り人側）を記録し、手前へ引いたアワセを検出したら開始時刻を返す。"""
-        c = self.cfg
-        h = self.pull_hist
-        prev = h[-1] if h else None
-        h.append((t, pull))
-        while h and h[0][0] < t - c.trigger_window:
-            h.popleft()
-        if prev is None or t <= prev[0]:
-            return None
-        rate = -(pull - prev[1]) / (t - prev[0])
-        p_max = max(p for _, p in h)
-        if p_max - pull >= c.trigger_pull and rate >= c.trigger_pull_rate:
-            return max(tt for tt, p in h if p >= p_max - 0.1 * c.trigger_pull)
-        return None
+    def feed(self, t: float, angle: float, yaw: float = 0.0) -> float | None:
+        """角度を記録し、アワセを検出したらその開始時刻（竿を動かし始めた時刻）を返す。
 
-    def feed(self, t: float, angle: float) -> float | None:
-        """角度を記録し、アワセを検出したらその開始時刻（竿を立て始めた時刻）を返す。"""
+        yaw は構えた向きからの差 [rad]（符号は問わない）。
+        """
         c = self.cfg
         prev = self.hist[-1] if self.hist else None
-        self.hist.append((t, angle))
+        if self.rest_angle is not None:
+            angle = max(angle, self.rest_angle)
+        sweep = abs(yaw)
+        self.hist.append((t, angle, sweep))
         while self.hist and self.hist[0][0] < t - c.trigger_window:
             self.hist.popleft()
         if prev is None or t <= prev[0]:
             return None
-        rate = (angle - prev[1]) / (t - prev[0])
-        a_min = min(a for _, a in self.hist)
-        if angle - a_min >= c.trigger_rise and rate >= c.trigger_rate:
-            # 立て始め = 最小値付近にあった最後の時刻
-            return max(tt for tt, a in self.hist if a <= a_min + 0.1 * c.trigger_rise)
+        dt = t - prev[0]
+        # 立てる・振り出す向きの成分だけを足す（下げる・戻すは 0）
+        rate = max(angle - prev[1], 0.0) / dt + max(sweep - prev[2], 0.0) / dt
+        # 窓の中で、それ以前の最も低い（振れの小さい）点から今までに立てた・振り出した量
+        best, i_start = 0.0, None
+        a_run, s_run = math.inf, math.inf
+        for i, (_, a, sw) in enumerate(self.hist):
+            if a + sw < a_run + s_run:
+                a_run, s_run, i_start = a, sw, i
+        if i_start is not None:
+            best = max(angle - a_run, 0.0) + max(sweep - s_run, 0.0)
+        if best >= c.trigger_rise and rate >= c.trigger_rate:
+            # 動かし始め = 最低点付近にあった最後の時刻
+            a0, s0 = self.hist[i_start][1], self.hist[i_start][2]
+            return max(tt for tt, a, sw in self.hist
+                       if max(a - a0, 0.0) + max(sw - s0, 0.0) <= 0.1 * c.trigger_rise)
         return None
 
 
@@ -135,13 +152,16 @@ class GameSession:
         self.world.set_activity(self.activity)
         self.sim = Simulator(self.world)
         self.rest_angle = self.world.rod.hand_angle
+        self.rest_yaw = self.world.rod.hand_yaw
         self.pivot = tuple(self.world.rod.pivot)
-        self.pull = 0.0
+        self.yaw = 0.0  # 構えた向きからの左右の振り [rad]（+ が釣り人から見て右）
+        self._hand_log: collections.deque[tuple[float, float, float]] = collections.deque(maxlen=2000)
         self.phase = Phase.FISHING
         self.awase_t: float | None = None
         self.result: RoundResult | None = None
         self.result_t = 0.0
         self.detector.reset()
+        self.detector.rest_angle = self.rest_angle
         self._state_log: collections.deque[tuple[float, str]] = collections.deque(maxlen=600)
         self.snapshot: Snapshot = self.world.snapshot()
 
@@ -167,32 +187,29 @@ class GameSession:
         return min(max(a, lo), hi)
 
     # ------------------------------------------------------------------
-    def update(self, frame_dt: float, angle: float, pull: float = 0.0) -> Snapshot:
-        """描画 1 フレームぶん進める。angle は竿の仰角 [rad]（クランプ済みでなくてよい）。
+    def update(self, frame_dt: float, angle: float, yaw: float = 0.0) -> Snapshot:
+        """描画 1 フレームぶん進める。入力は竿の角度の時系列で、入力元（マウス・姿勢センサー等）は問わない。
 
-        pull は手元の前後位置 [m]（構えた位置からの差, 負が釣り人側＝手前引き）。合わせの向きを
-        竿の面の中で変える（竿を立てる成分と手前へ引く成分）。
+        angle は竿の仰角 [rad]（クランプ済みでなくてよい）。yaw は構えた向きからの左右の振り [rad]
+        （+ が釣り人から見て右）。両方を同時に動かすと斜め合わせになる。
         """
         angle = self.clamp_angle(angle)
-        pull = min(max(pull, self.cfg.pull_min), self.cfg.pull_max)
-        self.pull = pull
+        yaw = min(max(yaw, -self.cfg.yaw_limit), self.cfg.yaw_limit)
+        self.yaw = yaw
         if self.landed:
             # 口掛かりの後は取り込みの演出だけ（ファイトはない）。物理は掛かった瞬間で止め、表示の時計だけ進める
             # （止めないと、竿を立てたままの手元で魚に引かれてハリスが切れ、軽くなったウキが浮き上がる）
             self.snapshot = replace(self.snapshot, t=self.snapshot.t + frame_dt)
             return self.snapshot
-        pivot = (self.pivot[0] + pull, self.pivot[1])
-        snap = self.sim.advance(frame_dt, HandInput(pivot, angle))
+        snap = self.sim.advance(frame_dt, HandInput(self.pivot, angle, self.rest_yaw + yaw))
         self.snapshot = snap
         w = self.world
         if w.fish:
             self._state_log.append((w.t, w.fish[0].state_name))
+        self._hand_log.append((w.t, w.rod.hand_angle, w.rod.hand_yaw - self.rest_yaw))
 
         if self.phase is Phase.FISHING:
-            t0 = self.detector.feed(w.t, w.rod.hand_angle)
-            t_pull = self.detector.feed_pull(w.t, pull)
-            if t_pull is not None:
-                t0 = t_pull if t0 is None else min(t0, t_pull)
+            t0 = self.detector.feed(w.t, w.rod.hand_angle, w.rod.hand_yaw - self.rest_yaw)
             if w.result in ("hooked", "foul"):
                 # 合わせる前に掛かった（魚の反転などで刺さった）
                 self._finish(RoundResult("self_hooked", w.t, *RESULT_TEXT["self_hooked"]))
@@ -266,7 +283,22 @@ class GameSession:
         peak = max(t.peak_tension for t in self.world.harisu.values())
         if kind == "tippet_break":
             details.append(f"ハリスの強度 {self.world.params.line.tippet_break:.1f} N を超えた（最大 {peak:.1f} N）")
-        return RoundResult(kind, t0, title, sub, details)
+        lift, yaw = self._awase_motion(t0)
+        if kind != "self_hooked":
+            details.append(f"合わせの向き: {direction_text(lift, yaw)}")
+        return RoundResult(kind, t0, title, sub, details, lift, yaw)
+
+    def _awase_motion(self, t0: float) -> tuple[float, float]:
+        """合わせ開始 t0 から今までに竿を立てた量と左右に振った量（開始時の角度からの最大の変化）。"""
+        log = [(a, y) for t, a, y in self._hand_log if t >= t0]
+        before = [(a, y) for t, a, y in self._hand_log if t < t0]
+        if not log:
+            return 0.0, 0.0
+        a0, y0 = before[-1] if before else log[0]
+        lift = max(a - a0 for a, _ in log)
+        dy = [y - y0 for _, y in log]
+        yaw = max(dy, key=abs)
+        return max(lift, 0.0), yaw
 
     # ------------------------------------------------------------------
     @property
@@ -282,4 +314,4 @@ class GameSession:
 
     def tip_speed(self) -> float:
         v = self.world.rod.tip_velocity()
-        return math.hypot(v[0], v[1])
+        return float(math.sqrt(float(v @ v)))

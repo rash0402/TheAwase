@@ -31,7 +31,7 @@ def bite_ready_world(params: CoreParams | None = None, seed: int = 0, settle: fl
     fish.body.psi = psi
     fish.body.vel[:] = 0.0
     fish.body.omega = 0.0
-    fish.body.pos = bait.pos - e * (gap + p.fish.mouth_offset)
+    fish.body.pos = fish.plane.unpoint(bait.pos) - e * (gap + p.fish.mouth_offset)
     fish.home = fish.body.pos.copy()
     fish.brain.cooldown = 0.0
     fish.brain.force_state(HeraState.STRIKE)
@@ -48,15 +48,19 @@ def run_until(sim: Simulator, cond, timeout: float, hand: HandInput | None = Non
     return False
 
 
-def awase(sim: Simulator, d_angle: float, duration: float, hold_after: float = 0.6) -> float:
-    """竿を duration 秒かけて d_angle [rad] 立てる（線形）。開始時刻を返す。"""
+def awase(sim: Simulator, d_angle: float, duration: float, hold_after: float = 0.6, d_yaw: float = 0.0) -> float:
+    """竿を duration 秒かけて d_angle [rad] 立て、同時に d_yaw [rad] 左右へ振る（線形）。開始時刻を返す。
+
+    d_yaw > 0 は釣り人から見て右（+z）へ振る。斜め合わせは d_angle と d_yaw を両方与える。
+    """
     w = sim.world
     t0 = w.t
-    a0 = w.rod.hand_angle
+    a0, y0 = w.rod.hand_angle, w.rod.hand_yaw
     piv = tuple(w.rod.pivot)
     steps = max(1, int(round(duration / sim.dt)))
     for k in range(steps):
-        sim.advance(sim.dt, HandInput(piv, a0 + d_angle * (k + 1) / steps))
+        s = (k + 1) / steps
+        sim.advance(sim.dt, HandInput(piv, a0 + d_angle * s, y0 + d_yaw * s))
     for _ in range(int(hold_after / sim.dt)):
-        sim.advance(sim.dt, HandInput(piv, a0 + d_angle))
+        sim.advance(sim.dt, HandInput(piv, a0 + d_angle, y0 + d_yaw))
     return t0

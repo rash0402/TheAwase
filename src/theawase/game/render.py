@@ -2,7 +2,7 @@
 
 ビュー:
     FloatView       プレイヤーの視点。水面から出たウキのトップと、その映り込み・波紋。
-    OverviewView    竿・道糸・ウキ・オモリ・エサの全体の側面図（小さく）。
+    OverviewView    竿・道糸・ウキ・オモリ・エサの全体を釣り人の後ろ上から見た透視図（小さく）。
     UnderwaterView  水中の断面（魚・エサ・ハリス）。口元の拡大図つき。隠すと「本番」。
 """
 
@@ -16,6 +16,7 @@ import pygame
 
 from theawase.core.world import Snapshot
 from theawase.game import fonts
+from theawase.game.camera3d import PerspectiveCamera, yaw_text
 from theawase.game.fishart import make_artist
 
 # 色
@@ -438,57 +439,106 @@ class FloatView:
 # 全体の側面図
 # ----------------------------------------------------------------------
 class OverviewView:
+    """全体図: 釣り人の後ろ上から沖のウキを見た透視図（手前から奥）。竿を左右に振ると穂先が左右へ動いて見える。
+
+    3D の座標（Snapshot の *3 項目, x 沖・y 上・z 釣り人から見て右）を camera3d で投影する。
+    手元に近い竿の元は画面の下へはみ出す（釣り人の目に入る範囲）。
+    """
+
+    EYE = (-2.0, 1.7, -0.3)  # カメラ位置 [m]（手元の後ろ上、わずかに左）
+    TARGET_FRACTION = 0.75  # 注視点の沖への距離（ウキまでの距離に対する割合）
+    TARGET_DEPTH = -0.35  # 注視点の高さ [m]
+    FOCAL_PER_PX = 470.0 / 170.0  # 焦点距離 / パネルの高さ
+    # 注視点を置く画面の横位置（パネル幅に対する割合）。右側には結果の表示が出るので、仕掛けは左寄りに描き、
+    # 竿を右へ振っても穂先と道糸が結果の表示に隠れないようにする
+    SCREEN_X = 0.3
+
     def __init__(self, rect: pygame.Rect):
         self.rect = rect
-        self.frame = None
+        self.cam = None
 
     def reset(self) -> None:
-        self.frame = None
+        self.cam = None
 
-    def _cam(self, snap: Snapshot) -> Camera:
-        if self.frame is None:
-            x0, x1 = -0.4, snap.float_top[0] + 0.9
-            y0, y1 = min(snap.baits[1].pos[1], snap.sinker[1]) - 0.4, 2.7
-            sc = min((self.rect.w - 16) / (x1 - x0), (self.rect.h - 16) / (y1 - y0))
-            self.frame = ((0.5 * (x0 + x1), 0.5 * (y0 + y1)), sc)
-        c, sc = self.frame
-        return Camera(self.rect, c, sc)
+    def _cam(self, snap: Snapshot) -> PerspectiveCamera:
+        if self.cam is None:
+            fx = snap.float_top3[0] if snap.float_top3 else snap.float_top[0]
+            target = np.array([self.TARGET_FRACTION * fx, self.TARGET_DEPTH, 0.0])
+            self.cam = PerspectiveCamera(np.array(self.EYE), target, self.FOCAL_PER_PX * self.rect.h,
+                                         (self.rect.left + self.SCREEN_X * self.rect.w, self.rect.top + 0.5 * self.rect.h))
+        return self.cam
+
+    @staticmethod
+    def _p3(snap_val3, snap_val2):
+        return snap_val3 if snap_val3 else (snap_val2[0], snap_val2[1], 0.0)
 
     def draw(self, surf: pygame.Surface, snap: Snapshot, world, show_fish: bool = True) -> None:
         cam = self._cam(snap)
-        surf.set_clip(self.rect)
-        surf.fill((18, 26, 30), self.rect)
-        wy = int(cam.w2s(0, 0)[1])
-        pygame.draw.rect(surf, (16, 44, 52), pygame.Rect(self.rect.left, wy, self.rect.w, self.rect.bottom - wy))
-        pygame.draw.line(surf, (90, 140, 140), (self.rect.left, wy), (self.rect.right, wy))
-        # 竿（手元→ヒンジ→竿先）
-        piv, hin, tip = cam.w2s(*snap.rod_pivot), cam.w2s(*snap.rod_hinge), cam.w2s(*snap.rod_tip)
-        pygame.draw.line(surf, (190, 150, 90), piv, hin, 3)
-        pygame.draw.line(surf, (210, 180, 120), hin, tip, 2)
-        pygame.draw.circle(surf, (230, 200, 150), (int(piv[0]), int(piv[1])), 4)
-        # 道糸
-        pts = line_points_of(snap, world.main_line.rest_length)
-        pygame.draw.lines(surf, LINE_COLOR, False, [cam.w2s(*p) for p in pts], 1)
-        pygame.draw.line(surf, LINE_COLOR, cam.w2s(*snap.float_bottom), cam.w2s(*snap.sinker), 1)
-        # ウキ
-        pygame.draw.line(surf, (240, 90, 60), cam.w2s(*snap.float_bottom), cam.w2s(*snap.float_top), 3)
-        # オモリ・ハリス・エサ
-        sk = cam.w2s(*snap.sinker)
+        r = self.rect
+        surf.set_clip(r)
+        surf.fill((18, 26, 30), r)
+        # 水面（y = 0）: 地平線から下を水の色に。手前ほど明るい横縞と、沖へ延びる縦線で奥行きを見せる
+        hy = int(max(min(cam.horizon_y(), r.bottom), r.top))
+        pygame.draw.rect(surf, (16, 44, 52), pygame.Rect(r.left, hy, r.w, r.bottom - hy))
+        for xg in (1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0):
+            pts = cam.project_many([(xg, 0.0, z) for z in (-4.0, 4.0)])
+            if len(pts) == 2:
+                pygame.draw.line(surf, (28, 62, 70), pts[0], pts[1], 1)
+        for zg in (-2.0, -1.0, 0.0, 1.0, 2.0):
+            pts = cam.project_many([(x, 0.0, zg) for x in (0.5, 14.0)])
+            if len(pts) == 2:
+                pygame.draw.line(surf, (28, 62, 70), pts[0], pts[1], 1)
+        # 水中（下から順に）: バラケ粒子・魚・ハリス・エサ・オモリ
+        for x, y in snap.particles:
+            q = cam.project((x, y, 0.0))
+            if q is not None:
+                surf.set_at((int(q[0]), int(q[1])), (170, 150, 105))
+        for f in (snap.fish if show_fish else []):
+            if not f.pos3:
+                continue
+            c = np.array(f.pos3)
+            d = np.array(f.mouth3) - c if f.mouth3 else np.array([1.0, 0.0, 0.0])
+            d = d / max(float(np.linalg.norm(d)), 1e-9)
+            seg = cam.project_many([c - 0.17 * d, c + 0.17 * d])
+            if len(seg) == 2:
+                pygame.draw.line(surf, (120, 135, 125), seg[0], seg[1], 5)
+                pygame.draw.circle(surf, (160, 175, 160), [int(v) for v in seg[1]], 3)
+        sk3 = self._p3(snap.sinker3, snap.sinker)
+        sk = cam.project(sk3)
         for b in snap.baits:
             if world.harisu[b.name].broken:
                 continue
-            pygame.draw.line(surf, TIPPET_COLOR, sk, cam.w2s(*b.pos), 1)
-            pygame.draw.circle(surf, (230, 200, 120), [int(v) for v in cam.w2s(*b.pos)], 3 if b.bait_diameter > 0 else 1)
-        pygame.draw.circle(surf, (120, 120, 130), (int(sk[0]), int(sk[1])), 3)
-        for x, y in snap.particles:  # バラケ粒子
-            surf.set_at([int(v) for v in cam.w2s(x, y)], (200, 180, 120))
-        for f in (snap.fish if show_fish else []):
-            fx, fy = cam.w2s(*f.pos)
-            e = np.array([math.cos(f.psi), math.sin(f.psi)])
-            tail = cam.w2s(*(np.array(f.pos) - e * 0.17))
-            head = cam.w2s(*(np.array(f.pos) + e * 0.17))
-            pygame.draw.line(surf, (150, 160, 150), tail, head, 4)
-        text(surf, "全体図", (self.rect.left + 8, self.rect.top + 6), 13, SUBTEXT)
+            bq = cam.project(self._p3(b.pos3, b.pos))
+            if sk is not None and bq is not None:
+                pygame.draw.line(surf, TIPPET_COLOR, sk, bq, 1)
+            if bq is not None:
+                pygame.draw.circle(surf, (230, 200, 120), [int(v) for v in bq], 3 if b.bait_diameter > 0 else 1)
+        fb3 = self._p3(snap.float_bottom3, snap.float_bottom)
+        ft3 = self._p3(snap.float_top3, snap.float_top)
+        seg = cam.project_many([fb3, sk3])
+        if len(seg) == 2:
+            pygame.draw.line(surf, LINE_COLOR, seg[0], seg[1], 1)
+        if sk is not None:
+            pygame.draw.circle(surf, (120, 120, 130), [int(v) for v in sk], 3)
+        # 道糸（竿先〜ウキ足）
+        if snap.main_line_points3:
+            pts = cam.project_many(snap.main_line_points3)
+        else:
+            pts = cam.project_many(line_points_of(snap, world.main_line.rest_length))
+        if len(pts) >= 2:
+            pygame.draw.lines(surf, LINE_COLOR, False, pts, 1)
+        # ウキ
+        seg = cam.project_many([fb3, ft3])
+        if len(seg) == 2:
+            pygame.draw.line(surf, (240, 90, 60), seg[0], seg[1], 3)
+        # 竿（手元→ヒンジ→竿先）。手元は画面の下へはみ出してよい
+        rod = cam.project_many([self._p3(snap.rod_pivot3, snap.rod_pivot), self._p3(snap.rod_hinge3, snap.rod_hinge),
+                                self._p3(snap.rod_tip3, snap.rod_tip)])
+        if len(rod) == 3:
+            pygame.draw.line(surf, (190, 150, 90), rod[0], rod[1], 4)
+            pygame.draw.line(surf, (210, 180, 120), rod[1], rod[2], 2)
+        text(surf, "全体図（釣り人の目線）", (r.left + 8, r.top + 6), 13, SUBTEXT)
+        text(surf, f"竿の向き {yaw_text(snap.rod_yaw)}", (r.left + 8, r.bottom - 6), 13, SUBTEXT, anchor="bottomleft")
         surf.set_clip(None)
 
 

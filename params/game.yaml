@@ -6,12 +6,14 @@ input:
   # 350 なら約 105 px。旧既定の 1000 では約 300 px 要った。
   sensitivity: 350.0
   rest_band: 14.0      # 竿掛けの遊び [px]: 構えた高さから上下この範囲は竿が動かない
-  # 手前引き: マウスの左右で手元を前後に動かす（左が釣り人側）。手元 1 m あたりの移動量 [px]。0 で無効。
-  # ハリでの糸の向きは竿を立てても手前に引いてもほぼ鉛直（検討レポート §3）。違いはたるみの取れ方
-  pull_sensitivity: 500.0
-  pull_band: 14.0      # 左右この範囲 [px] は手元が動かない
+  # 左右の振り: マウスの左右で竿を左右に振る（右が釣り人から見て右）。竿 1 rad あたりの移動量 [px]。0 で無効。
+  # 上下と同時に動かすと斜め合わせ。上下の sensitivity と同じ値なら、上下と左右で同じ手の動きが同じ角度になる
+  yaw_sensitivity: 350.0
+  yaw_band: 14.0       # 左右この範囲 [px] は竿が振れない（上下の rest_band と同じ役目）
 session:
-  trigger_rise: 0.06   # この角度 [rad] 以上を trigger_window 秒以内に立てたらアワセとみなす
+  # アワセ検出: 竿を立てた量と構えた向きから振り出した量の和が trigger_window 秒以内に trigger_rise [rad] 以上で、
+  # その速さが trigger_rate [rad/s] 以上。竿を下げる・振った竿を戻す動きは数えない
+  trigger_rise: 0.06
   trigger_window: 0.35 # [s]
   trigger_rate: 0.4    # 立てている最中の角速度の下限 [rad/s]
   eval_time: 0.8       # アワセ開始から結果を確定するまでの物理時間 [s]
@@ -22,8 +24,5 @@ session:
   # 高いほど寄りが早く品定めが短く、食い上げ・消し込みが増える。低いほど弱く吸い込む「ムズッ」が増える（調査メモ §7.13）
   activity: 0.5
   activity_step: 0.1
-  # 手前引きのアワセ検出: trigger_window 秒以内に trigger_pull [m] 以上、速さ trigger_pull_rate [m/s] 以上
-  trigger_pull: 0.08
-  trigger_pull_rate: 0.3
-  pull_min: -0.4       # 手元の前後位置の範囲（構えた位置からの差, 負が釣り人側）[m]
-  pull_max: 0.1
+  # 竿を左右に振れる角の上限（構えた向きからの差の絶対値）[rad]
+  yaw_limit: 0.8

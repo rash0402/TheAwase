@@ -2,7 +2,8 @@
 
 操作:
     マウスの上下      竿を立てる／寝かせる（画面の上へ動かすほど竿が立つ）
-    素早く上へ        アワセ
+    マウスの左右      竿を左右に振る（右へ動かすと釣り人から見て右へ）
+    素早く上へ        アワセ（斜め上・横へ素早く動かしても合わせになる。下げる・戻すだけではならない）
     Tab              水中ビューの表示／非表示（隠すとウキだけで勝負する「本番」）
     Space / R        回収して打ち返し（毎回新しいエサが付く）
     P                一時停止
@@ -39,7 +40,7 @@ RESULT_COLOR = {
 }
 
 HELP_LINES = [
-    "マウスを上へ動かすと竿が立つ。素早く上げるとアワセ。",
+    "マウスを上へ動かすと竿が立ち、左右で竿を左右に振る。素早く上げる（斜め上・横も可）とアワセ。",
     "ウキのトップの動き（ナジミ・サワリ・アタリ）を読んで合わせる。",
     "↑↓: 魚の活性（左上のバー）　Space: 回収→新しいエサで打ち返し",
     "Tab: 水中ビュー　P: 一時停止　F: 全画面　H: 説明　Esc: 終了",
@@ -72,13 +73,13 @@ class DemoBot:
 
 class App:
     def __init__(self, session: GameSession, show_underwater: bool = True, sensitivity: float = 350.0,
-                 rest_band: float = 14.0, pull_sensitivity: float = 500.0, pull_band: float = 14.0):
+                 rest_band: float = 14.0, yaw_sensitivity: float = 350.0, yaw_band: float = 14.0):
         self.session = session
         self.show_underwater = show_underwater
         self.sensitivity = sensitivity  # px/rad
         self.rest_band = rest_band  # 竿掛け: 構えた高さから ±この px の間は竿が動かない（手の小さな揺れを吸収）
-        self.pull_sensitivity = pull_sensitivity  # px/m（0 で手前引きなし）
-        self.pull_band = pull_band
+        self.yaw_sensitivity = yaw_sensitivity  # px/rad（0 で左右の振りなし）
+        self.yaw_band = yaw_band
         self.ref_x = WINDOW[0] // 4
         self.show_help = True
         self.paused = False
@@ -125,14 +126,20 @@ class App:
         d = math.copysign(max(abs(d) - self.rest_band, 0.0), d)
         return self.session.rest_angle + d / self.sensitivity
 
-    def mouse_pull(self) -> float:
-        """マウスの左右 → 手元の前後位置 [m]（左へ動かすと釣り人側へ引く）。"""
-        if self.pull_sensitivity <= 0.0:
+    def mouse_yaw(self) -> float:
+        """マウスの左右 → 竿を左右に振る角 [rad]（右へ動かすと釣り人から見て右へ振る）。"""
+        if self.yaw_sensitivity <= 0.0:
             return 0.0
         mx, _ = pygame.mouse.get_pos()
         d = mx - self.ref_x
-        d = math.copysign(max(abs(d) - self.pull_band, 0.0), d)
-        return d / self.pull_sensitivity
+        d = math.copysign(max(abs(d) - self.yaw_band, 0.0), d)
+        return d / self.yaw_sensitivity
+
+    def rod_input(self) -> tuple[float, float]:
+        """入力元 → (竿の仰角, 左右の振り)。別の入力元（姿勢センサーなど）はここを差し替える。"""
+        if not self.armed:
+            return self.session.rest_angle, 0.0
+        return self.mouse_angle(), self.mouse_yaw()
 
     def handle_event(self, ev) -> bool:
         if ev.type == pygame.QUIT:
@@ -161,11 +168,11 @@ class App:
                 pygame.display.toggle_fullscreen()
         return True
 
-    def update(self, dt: float, angle: float, pull: float = 0.0) -> None:
+    def update(self, dt: float, angle: float, yaw: float = 0.0) -> None:
         if self.paused:
             return
         t_sim0 = self.session.world.t
-        self.session.update(dt, angle, pull)
+        self.session.update(dt, angle, yaw)
         res = self.session.result
         if res is not None and res.kind == "hooked" and self.float_view.show is None:
             snap = self.session.snapshot
@@ -266,10 +273,11 @@ class App:
         if self.paused:
             text(scr, "一時停止中（P で再開）", (fv.centerx, fv.centery), 24, (250, 250, 250), anchor="center")
         if self.show_help and s.phase is not Phase.RESULT:
-            ov = self.overview.rect
-            y = ov.bottom - 8 - 17 * len(HELP_LINES)
+            # 操作説明はウキの画面の右上（fps の下）に。全体図の竿・ウキ・道糸に重ねない
+            fvr = self.float_view.rect
+            y = fvr.top + 32
             for ln in HELP_LINES:
-                text(scr, ln, (ov.right - 10, y), 12, SUBTEXT, anchor="topright")
+                text(scr, ln, (fvr.right - 10, y), 12, SUBTEXT, anchor="topright")
                 y += 17
         slow = " 処理落ち" if self.rt_ratio < 0.9 and not self.paused else ""
         text(scr, f"{self.fps:.0f} fps  実時間比 {self.rt_ratio:.2f}{slow}", (fv.right - 40, 12), 12, SUBTEXT, anchor="topright")
@@ -291,13 +299,12 @@ class App:
                 if self.session.phase is Phase.RESULT and self.session.world.t - self.session.result_t > 6.0:
                     self.session.recast()
                 angle = demo.angle(self.session)
-                pull = 0.0
+                yaw = 0.0
             else:
                 if not self.armed:
                     self._try_arm()
-                angle = self.mouse_angle() if self.armed else self.session.rest_angle
-                pull = self.mouse_pull() if self.armed else 0.0
-            self.update(dt, angle, pull)
+                angle, yaw = self.rod_input()
+            self.update(dt, angle, yaw)
             self.draw()
             clock.tick(60 if fixed_dt is None else 0)
             self.fps = clock.get_fps()
@@ -339,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
     app = App(session, show_underwater=not a.hide_underwater,
               sensitivity=a.sensitivity if a.sensitivity is not None else inp.sensitivity,
               rest_band=a.rest_band if a.rest_band is not None else inp.rest_band,
-              pull_sensitivity=inp.pull_sensitivity, pull_band=inp.pull_band)
+              yaw_sensitivity=inp.yaw_sensitivity, yaw_band=inp.yaw_band)
     try:
         app.run(max_frames=a.frames, screenshot=a.screenshot, demo=DemoBot() if a.demo else None,
                 fixed_dt=a.fixed_dt, screenshot_at=a.screenshot_at)
