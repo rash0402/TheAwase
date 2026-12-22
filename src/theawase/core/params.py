@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import types
 import typing
 from dataclasses import dataclass, field
@@ -433,7 +434,8 @@ class SimParams:
     dt_strike: float = P(1.0e-4, "s", status="placeholder")
     # --- 拡張 ---
     max_omega_dt: float = P(1.0, "-", status="ext")  # 安定条件（最大固有角振動数×刻み）。超えると自動分割
-    max_frame_time: float = P(0.1, "s", status="ext")
+    # 1 フレームで進める物理時間の上限。長くすると、計算が遅れたときに次のフレームがさらに重くなり数 fps まで落ちる
+    max_frame_time: float = P(0.0333, "s", status="ext")
     max_acceleration: float = P(5.0e3, "m/s^2", status="ext")
     max_angular_acceleration: float = P(5.0e4, "rad/s^2", status="ext")
     seed: int = P(0, "-", status="ext")
@@ -609,6 +611,26 @@ def dump_yaml(params: CoreParams, with_units: bool = True, header: str = "") -> 
     return "\n".join(lines) + "\n"
 
 
+# 0 以下では計算が成り立たない項目（0 除算・負の質量や長さ）。読み込み時に項目名つきで止める
+_POSITIVE = frozenset(
+    f"{group}.{name}" for group, names in {
+        "env": "rho_w nu_w g",
+        "fish": "length mass frontal_area yaw_inertia body_depth body_width mouth_offset count",
+        "suction": "gape_rest gape_max t_peak_gape flow_peak_ratio duration cavity_length cavity_radius close_time mouth_width",
+        "hold": "gape_hold T_hold_median",
+        "expel": "duration",
+        "bait": "diameter density dissolve_flow_ref",
+        "hook": "mass density shank_length gap wire_diameter seat_depth",
+        "tissue": "v_sat tau_s lip_radius",
+        "line": "E main_diameter tippet_diameter tippet_length tippet_upper_length tippet_break main_break air_length "
+                "float_to_sinker sinker_mass sinker_density main_density main_links",
+        "rod": "length tip_mass_eq f1 prbm_gamma",
+        "float": "mark_spacing",
+        "scent": "diffusivity decay_length",
+        "groundbait": "parcel_volume max_parcels density diameter_median update_interval",
+        "sim": "dt_phys dt_strike max_omega_dt max_frame_time max_acceleration max_angular_acceleration",
+    }.items() for name in names.split()
+)
 _ANNOT_KEYS = {"value", "unit", "symbol", "status", "source", "note"}
 
 
@@ -643,6 +665,8 @@ def _build(cls: type, data: Any, path: str, base: Any = None) -> Any:
                 raise ValueError(f"{sub}: 単位が違います（ファイル: {unit!r}, 期待: {expected!r}）")
             raw = raw["value"]
         kwargs[k] = _convert(tp, raw, sub)
+        if sub in _POSITIVE and kwargs[k] is not None and kwargs[k] <= 0:
+            raise ValueError(f"{sub}: 0 より大きい値が必要です（{kwargs[k]!r}）")
     if base is not None:
         return dataclasses.replace(base, **kwargs)
     return cls(**kwargs)
@@ -667,8 +691,15 @@ def _convert(tp: Any, value: Any, path: str) -> Any:
             raise ValueError(f"{path}: 要素数 {len(args)} が必要です（{len(value)}）")
         return tuple(_convert(a, v, f"{path}[{i}]") for i, (a, v) in enumerate(zip(args, value)))
     if tp is float:
+        if isinstance(value, str):  # PyYAML は 1e-3（小数点なし）を文字列として読む
+            try:
+                value = float(value)
+            except ValueError:
+                pass
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise TypeError(f"{path}: 数値が必要です（{value!r}）")
+        if not math.isfinite(value):
+            raise ValueError(f"{path}: 有限の数値が必要です（{value!r}）")
         return float(value)
     if tp is int:
         if isinstance(value, bool) or not isinstance(value, int):

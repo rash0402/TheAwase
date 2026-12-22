@@ -20,7 +20,6 @@ session:
   trigger_window: 0.35 # [s]
   trigger_rate: 0.4    # 立てている最中の角速度の下限 [rad/s]
   eval_time: 0.8       # アワセ開始から結果を確定するまでの物理時間 [s]
-  reset_tolerance: 0.06
   angle_min_offset: 0.0  # 竿掛けの高さより下げない（穂先が潜って道糸がウキを引き込むため）
   angle_max_offset: 1.0
   # 魚の活性 a（0〜1）の初期値。ゲーム中は ↑↓ キーの活性バーで変えられる。

@@ -5,12 +5,13 @@
 
     ツン        window_tsun 秒以内に tsun_marks 目盛り以上沈む
     消し込み    トップの先端が水面下に入る（h ≤ 0。exposure_marks は水没で 0 に張り付く）
-    食い上げ    h > h0 + kuiage_margin（h0 はエサ落ち目盛り）
+    食い上げ    なじみ切った後に h > h0 + kuiage_margin（h0 はエサ落ち目盛り）
     ムズッ      muzu_window 秒以内に muzu_marks 目盛り以上沈み、どの window_tsun 秒でも muzu_sharp 目盛り未満（押さえるような沈み）。
                 沈み始めの直前 muzu_pre_window 秒にウキがほぼ止まっていたこと（muzu_pre_marks 未満）。沈み続けの惰性は除く
     刻み        kizami_step 目盛り以上の小さな段（kizami_step_time 秒以内の沈みのあと、kizami_gap 秒の沈みが
                 kizami_pause 未満になって止まる）が kizami_window 秒に kizami_count 回以上。滑らかな沈み続けは1段
-    サワリ      上のどれにも当たらず、sawari_window 秒の h の振れ幅が sawari_marks 以上
+    サワリ      上のどれにも当たらず、sawari_window 秒の h の振れ幅が sawari_marks 以上。その後 sawari_wait 秒以内に
+                上のどれかに育てば取り消す。ツン・消し込みの後 after_tsun 秒も出さない
 
 ムズッは、直前 after_tsun 秒にツン・消し込みがあれば出さない（ツンの後の沈み続けと区別する）。
 刻みは、ツン・消し込みの沈みが止まった後の段から数える（ツンで始まる刻みも刻みとして出す）。
@@ -38,6 +39,7 @@ class AtariThresholds:
     kuiage_margin: float = 1.0  # [目盛り]（エサが溶け切った後の戻りの行き過ぎと区別する）
     sawari_window: float = 0.5  # [s]
     sawari_marks: float = 0.2  # 0.2 目盛り = 2 mm（目盛り 1 cm のとき）
+    sawari_wait: float = 0.4  # [s] サワリの候補がツン・ムズッに育たないか待つ長さ
     refractory: float = 0.4  # [s]
     muzu_window: float = 0.4  # [s]
     muzu_marks: float = 0.5
@@ -115,6 +117,7 @@ class AtariLabeler:
         self._last: dict[str, float] = {}
         self._steps: collections.deque[float] = collections.deque()  # 刻みの段の時刻
         self._in_step = False  # 段の沈みの途中
+        self._sawari_pending: tuple[float, float] | None = None  # 大きなアタリに育たないか待っている候補 (t, h)
         self._muzu_pending: tuple[float, float, float] | None = None  # ツンにならないか window_tsun 秒待つ (t, h, 沈み始め)
 
     def _emit(self, t: float, label: str, h: float, onset: float | None = None) -> AtariEvent | None:
@@ -191,7 +194,8 @@ class AtariLabeler:
             sharp = max((max(h2 for t2, h2 in pts if t1 - th.window_tsun <= t2 <= t1) - h1 for t1, h1 in pts), default=0.0)
             if sharp < th.muzu_sharp:
                 return self._emit(tm, "muzu", hm, onset=t_on)
-        if self.h0 is not None and h > self.h0 + th.kuiage_margin:
+        # 食い上げは一度なじみ切ってから（打ち込み直後はトップが全部出ていてエサ落ちより高い）
+        if self.h0 is not None and self.settled_at is not None and h > self.h0 + th.kuiage_margin:
             return self._emit(t, "kuiage", h)
         quiet = all(t - self._last.get(k, -1e9) >= th.after_tsun for k in ("tsun", "keshikomi"))
         # 刻みの段: kizami_step_time 秒以内に kizami_step 目盛り以上沈んだ時刻を数える
@@ -226,7 +230,16 @@ class AtariLabeler:
         if max(hs) - min(hs) >= th.sawari_marks and all(
             t - self._last.get(k, -1e9) >= th.refractory for k in ("tsun", "keshikomi", "kuiage", "muzu", "kizami")
         ):
-            return self._emit(t, "sawari", h)
+            # ツン・ムズッの出だしや尾を拾わないよう、sawari_wait 秒のあいだ大きなアタリに育たないか待ってから確定する
+            if quiet and self._sawari_pending is None:
+                self._sawari_pending = (t, h)
+        if self._sawari_pending is not None:
+            ts, hs_ = self._sawari_pending
+            if any(self._last.get(k, -1e9) >= ts for k in ("tsun", "keshikomi", "kuiage", "muzu", "kizami")) or self._muzu_pending:
+                self._sawari_pending = None
+            elif t - ts >= th.sawari_wait:
+                self._sawari_pending = None
+                return self._emit(ts, "sawari", hs_)
         return None
 
 

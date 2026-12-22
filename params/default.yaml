@@ -293,7 +293,7 @@ sim:
   dt_phys: {value: 0.001, unit: s, status: placeholder}
   dt_strike: {value: 0.0001, unit: s, status: placeholder}
   max_omega_dt: {value: 1.0, unit: '-', status: ext}
-  max_frame_time: {value: 0.1, unit: s, status: ext}
+  max_frame_time: {value: 0.0333, unit: s, status: ext}
   max_acceleration: {value: 5000.0, unit: m/s^2, status: ext}
   max_angular_acceleration: {value: 50000.0, unit: rad/s^2, status: ext}
   seed: {value: 0, unit: '-', status: ext}

@@ -86,7 +86,7 @@ def test_photo_fish_sprite_loads_and_draws():
     import os
 
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-    import pygame
+    pygame = pytest.importorskip("pygame")
 
     from theawase.game.fishart import PhotoHeraArtist, make_artist
 
@@ -115,6 +115,7 @@ def test_hooked_fish_label_is_not_flee():
     """ハリが掛かった魚は物理では FLEE（逃走）でも、表示は「掛かり（走る）」、取り込み中は「取り込み中」。"""
     from types import SimpleNamespace as NS
 
+    pytest.importorskip("pygame")
     from theawase.game.render import UnderwaterView
 
     f = NS(name="hera0", state="逃走")
@@ -123,3 +124,151 @@ def test_hooked_fish_label_is_not_flee():
     assert UnderwaterView.fish_label(f, snap, landed=True) == "取り込み中"
     snap_free = NS(baits=[NS(holder=None, state="free")])
     assert UnderwaterView.fish_label(f, snap_free) == "逃走"
+
+
+def test_app_input_without_real_window(monkeypatch):
+    """App の入力の流れ: 打ち返し・一時停止・窓の外。pygame がなくても動くよう、画面と描画は代用品にする。"""
+    import importlib
+    import sys
+    from types import SimpleNamespace as NS
+    from unittest.mock import MagicMock
+
+    pg = MagicMock()
+    for i, k in enumerate("QUIT KEYDOWN WINDOWFOCUSLOST K_ESCAPE K_q K_TAB K_SPACE K_r K_p K_UP K_DOWN K_h K_o K_f".split()):
+        setattr(pg, k, 1000 + i)
+    pos = [320, 680]
+    pg.mouse.get_pos = lambda: tuple(pos)
+    monkeypatch.setitem(sys.modules, "pygame", pg)
+    saved = {m: sys.modules.pop(m) for m in list(sys.modules)
+             if m in ("theawase.game.app", "theawase.game.render", "theawase.game.fonts", "theawase.game.fishart")}
+    try:
+        A = importlib.import_module("theawase.game.app")
+        for name in ("FloatView", "OverviewView", "UnderwaterView", "CatchShow"):
+            monkeypatch.setattr(A, name, lambda *a, **k: MagicMock())
+        app = A.App(GameSession(seed=1))
+        s = app.session
+        key = lambda k: app.handle_event(NS(type=pg.KEYDOWN, key=k))
+
+        def frames(seconds, y=None):
+            y0, n, top = pos[1], max(int(seconds * 60), 1), 0.0
+            for i in range(1, n + 1):
+                if y is not None:
+                    pos[1] = round(y0 + (y - y0) * i / n)
+                app.update(1 / 60, *app.rod_input(1 / 60))
+                top = max(top, s.world.rod.hand_angle - s.rest_angle)
+            return top
+
+        frames(0.4)
+        assert frames(0.15, 540) == pytest.approx(0.36, abs=0.01)
+        assert s.phase is Phase.AWASE
+        key(pg.K_SPACE)  # 手が上がったまま打ち返し、手を戻して、また合わせる
+        frames(0.4, 680)
+        frames(0.5)
+        assert s.phase is Phase.FISHING
+        assert frames(0.15, 540) == pytest.approx(0.36, abs=0.01)
+        assert s.phase is Phase.AWASE
+        key(pg.K_SPACE)
+        frames(0.4, 680)
+        frames(0.5)
+        app.handle_event(NS(type=pg.WINDOWFOCUSLOST))
+        assert app.paused
+        pos[:] = [900, 250]
+        frames(0.1)
+        key(pg.K_p)
+        assert not app.paused
+        assert frames(0.3) < 1e-6
+        assert s.phase is Phase.FISHING and s.world.guard_trips == 0
+    finally:
+        for m in ("theawase.game.app", "theawase.game.render", "theawase.game.fonts", "theawase.game.fishart"):
+            sys.modules.pop(m, None)
+        sys.modules.update(saved)
+
+
+def _with_events(events, kind, t0=1.0, result=None, **kw):
+    from theawase.core.world import Event
+
+    s = GameSession(seed=0)
+    s.world.events = [Event(t, k, d) for t, k, d in events]
+    return s._make_result(kind, t0, **kw)
+
+
+def test_result_text_tells_weak_awase_from_empty_mouth():
+    """空振りでも、口の中にハリがあったときは「口の中にハリがなかった」と言わない。"""
+    cap = (0.8, "capture", {"bait": "lower"})
+    assert "口の中にハリがなかった" in _with_events([], "miss").subtitle
+    r = _with_events([cap], "miss")
+    assert r.title == "合わせが届かなかった" and any("0.20 秒後" in d for d in r.details)
+    r = _with_events([cap, (1.3, "expelled", {"bait": "lower"})], "miss")
+    assert "吐かれた" in r.subtitle
+
+
+def test_result_text_counts_two_hooks_separately_and_explains_slip():
+    ev = [(0.5, "capture", {"bait": "upper"}), (0.7, "capture", {"bait": "lower"}), (0.9, "expelled", {"bait": "upper"}),
+          (1.2, "slipped", {"bait": "lower", "reason": "lip_slide(beta=86deg)"})]
+    r = _with_events(ev, "slipped")
+    assert any("0.30 秒後" in d for d in r.details)
+    assert "唇" in r.subtitle
+
+
+def test_results_without_awase():
+    """合わせを検出しないうちの結果: スレは「向こう合わせ」にせず、糸切れも結果にし、聞き上げて掛けた魚は釣果に数える。"""
+    def run(result, lift):
+        s = GameSession(seed=0)
+        a = s.rest_angle
+        for _ in range(60):
+            a += lift / 60
+            s.update(1 / 60, a)
+        assert s.phase is Phase.FISHING
+        s.world.result = result
+        s.update(1 / 60, a)
+        assert s.phase is Phase.RESULT
+        return s
+
+    assert run("foul", 0.0).result.kind == "foul"
+    assert run("line_break", 0.0).result.kind == "line_break"
+    s = run("hooked", 0.0)
+    assert s.result.kind == "self_hooked" and (s.attempts, s.hits) == (0, 0)
+    s = run("hooked", 0.2)
+    assert s.result.kind == "hooked" and (s.attempts, s.hits) == (1, 1)
+
+
+def test_diverged_round_is_dropped_without_crashing(monkeypatch):
+    s = GameSession(seed=0)
+
+    def boom(*a, **k):
+        raise FloatingPointError("test")
+
+    monkeypatch.setattr(s.sim, "advance", boom)
+    s.update(1 / 60, s.rest_angle)
+    s.update(1 / 60, s.rest_angle)
+    assert s.result.kind == "sim_error" and s.attempts == 0
+    s.recast()
+    s.update(1 / 60, s.rest_angle)
+    assert s.phase is Phase.FISHING
+
+
+def test_slow_frames_do_not_make_awase_stronger():
+    """処理落ちで物理時間が切り詰められても、同じ手の動きの竿の角速度は変わらない。"""
+    from theawase.core.simulator import HandInput, Simulator
+    from theawase.core.world import World
+
+    w = World(with_fish=False)
+    sim = Simulator(w)
+    limit = w.params.sim.max_frame_time
+    a0 = w.rod.hand_angle
+    sim.advance(3 * limit, HandInput(tuple(w.rod.pivot), a0 + 0.3))
+    assert w.t == pytest.approx(limit, abs=2e-3)
+    assert w.rod.hand_angle - a0 == pytest.approx(0.1, abs=1e-6)  # 残りは次のフレームへ
+
+
+@pytest.mark.parametrize("text, message", [
+    ("inputs:\n  sensitivity: 300\n", "未知の節"), ("input:\n  sensitivity: 0\n", "sensitivity"),
+    ("input:\n  show_overview: 'false'\n", "show_overview"), ("session:\n  activity: .nan\n", "activity"),
+])
+def test_bad_game_config_is_reported(tmp_path, text, message):
+    from theawase.game.config import load_game_config
+
+    f = tmp_path / "g.yaml"
+    f.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        load_game_config(f)

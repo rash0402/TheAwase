@@ -1,0 +1,82 @@
+"""マウスの位置 → 竿の角度（pygame に依存しない）。
+
+構えた位置（基準）からの移動量を竿の仰角と左右の振りに直す。基準は次のときに置き直す。
+- 構える: マウスが画面の下半分に来たとき（回収の直後など）
+- 構え直す: 手が基準より下で止まったとき。合わせて上がった手のまま打ち返すと基準が高くなり、
+  手を元へ戻すと次の合わせが基準に届くまで空走りして竿が動かなかった
+- 再開: 一時停止や窓の外にいた間に動いた分だけ基準をずらす（再開した瞬間に竿が跳ねて合わせになるのを防ぐ）
+"""
+
+from __future__ import annotations
+
+import collections
+import math
+
+REST_TIME = 0.3  # 手が止まったとみなす時間 [s]
+REST_RANGE = 3  # その間の揺れの上限 [px]
+
+
+def _dead_band(d: float, band: float) -> float:
+    """遊びの中は 0、外は遊びの端からの距離（連続）。"""
+    return math.copysign(max(abs(d) - band, 0.0), d)
+
+
+class PointerRod:
+    def __init__(self, sensitivity: float = 350.0, rest_band: float = 14.0,
+                 yaw_sensitivity: float = 350.0, yaw_band: float = 14.0):
+        self.sensitivity = sensitivity  # px/rad
+        self.rest_band = rest_band
+        self.yaw_sensitivity = yaw_sensitivity  # px/rad（0 で左右の振りなし）
+        self.yaw_band = yaw_band
+        self.ref_x = self.ref_y = 0.0
+        self.armed = False
+        self._t = 0.0
+        self._hist: collections.deque[tuple[float, float, float]] = collections.deque()
+        self._held_at: tuple[float, float] | None = None
+
+    def arm(self, x: float, y: float) -> None:
+        self.ref_x, self.ref_y, self.armed = x, y, True
+        self._hist.clear()
+
+    def disarm(self) -> None:
+        self.armed = False
+        self._hist.clear()
+
+    def suspend(self, x: float, y: float) -> None:
+        """一時停止: この位置を覚える（停止中に重ねて呼んでもよい）。"""
+        if self._held_at is None:
+            self._held_at = (x, y)
+
+    def resume(self, x: float, y: float) -> None:
+        """再開: 停止中に動いた分だけ基準をずらし、竿の角度を停止前のまま続ける。"""
+        if self._held_at is None:
+            return
+        self.ref_x += x - self._held_at[0]
+        self.ref_y += y - self._held_at[1]
+        self._held_at = None
+        self._hist.clear()
+
+    def track(self, dt: float, x: float, y: float, yaw: float = 0.0) -> None:
+        """毎フレーム呼ぶ。手が基準より下で止まったら、そこを新しい構えにする。yaw は今の竿の左右の振り。"""
+        self._t += dt
+        self._hist.append((self._t, x, y))
+        while len(self._hist) > 1 and self._hist[1][0] <= self._t - REST_TIME:
+            self._hist.popleft()
+        if not self.armed or y <= self.ref_y or self._t - self._hist[0][0] < REST_TIME - 1e-9:
+            return
+        ys, xs = [h[2] for h in self._hist], [h[1] for h in self._hist]
+        if max(ys) - min(ys) > REST_RANGE or max(xs) - min(xs) > REST_RANGE:
+            return
+        # 仰角は竿掛けの高さのまま（基準より下では竿は動いていない）。左右も今の竿の向きが変わらないように置き直す
+        self.ref_y = y
+        self.ref_x = x if yaw == 0.0 else x - math.copysign(abs(yaw) * self.yaw_sensitivity + self.yaw_band, yaw)
+
+    def angle(self, y: float) -> float:
+        """構えた仰角からの差 [rad]。"""
+        return _dead_band(self.ref_y - y, self.rest_band) / self.sensitivity if self.armed else 0.0
+
+    def yaw(self, x: float) -> float:
+        """左右の振り [rad]（右へ動かすと釣り人から見て右）。"""
+        if self.yaw_sensitivity <= 0.0 or not self.armed:
+            return 0.0
+        return _dead_band(x - self.ref_x, self.yaw_band) / self.yaw_sensitivity

@@ -411,3 +411,19 @@ def test_only_anglers_action_raises_caution():
         assert w.fish[0].brain.state is HeraState.RETREAT
         assert (w.mood_out().caution_extra > 0.0) is moved
         assert (w.mood_out().rise > 0.0) is moved
+
+
+def test_atari_labeler_ignores_settling_and_tails():
+    """打ち込み直後の高いトップを食い上げに、ツンの出だし・尾をサワリに数えない。"""
+    from theawase.core.atari import label_series
+
+    dt = 0.005
+    ts = np.arange(0.0, 8.0, dt)
+    h = 16.0 - 6.0 * np.clip(ts / 2.0, 0.0, 1.0)  # トップが全部出た状態から 2 s でなじむ
+    assert not [e.label for e in label_series(ts, h, h0=13.0) if e.label == "kuiage"]
+    h = np.full_like(ts, 10.0)
+    h -= np.clip((ts - 4.0) / 0.1, 0.0, 1.0) * 1.5 * (ts < 4.6)  # ツン
+    m = ts >= 4.6
+    h[m] = 8.5 + 1.5 * np.clip((ts[m] - 4.6) / 0.5, 0.0, 1.0)  # 戻り
+    lab = [e.label for e in label_series(ts, h, h0=13.0)]
+    assert lab == ["tsun"], lab
