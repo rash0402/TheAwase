@@ -946,8 +946,8 @@ class CatchShow:
         pygame.draw.circle(layer, (90, 70, 40), (int(j[0]), int(j[1])), 5, 1)
 
     # ---- 取り込み中のウキ ----
-    T_FLOAT_UP = 0.3  # 魚が水面に出るこの時間前からウキが上がり始める（ウキはハリより上にあるので先に出る）
-    T_FLOAT_OUT = 0.9  # 魚が水面に出てからこの時間でウキが画面の上へ抜けきる
+    T_FLOAT_UP = 0.75  # 魚が見えるこの時間前からウキのトップが水面に出始める（ウキはハリよりタナの長さ上にある）
+    T_FLOAT_OUT = 0.45  # 魚が見える前のこの時間で、ウキは水面を滑って竿先の方へ画面から出る
 
     def float_snapshot(self, snap: Snapshot, fv) -> Snapshot:
         """演出中のウキの位置と傾き。
@@ -974,7 +974,7 @@ class CatchShow:
 
         def run(tt: float):
             """魚が走る間: 深い所から少し浅くなり、左右に振られる。横倒しに近い姿勢で引かれる。"""
-            k = self._smooth(tt / 0.6)
+            k = self._smooth(tt / 0.4)
             y_run = -0.015
             y = y0 + (y_run - y0) * k + 0.006 * math.sin(4.3 * tt) * k
             x = x0 + 0.04 * math.sin(1.9 * tt) * k
@@ -986,11 +986,12 @@ class CatchShow:
         else:
             x1, y1, tilt1 = run(t1)
             # 道糸に引かれてトップが水面を割り、竿先の方へ傾く。胴は水中のまま（拡大画面で胴が大写しにならない）
-            u = self._smooth((tau - t1) / (self.T_FLOAT_UP + 0.3))
+            u = self._smooth((tau - t1) / 0.35)
             yt = y1 + (0.09 - y1) * u
             tilt = tilt1 + (-0.6 - tilt1) * u
-            # 魚が寄ってくると、ウキは水面を滑って竿先の方（左）へ画面から出ていく
-            v = self._smooth((tau - self.T_SURFACE) / self.T_FLOAT_OUT)
+            # 魚が寄ってくると、ウキは水面を滑って竿先の方（左）へ画面から出ていく。ウキとハリの間はタナの長さ
+            # （約 1 m）あるので、魚が画面に浮いてくる前にウキは画面の外にある
+            v = self._smooth((tau - (self.T_SURFACE - self.T_FLOAT_OUT)) / self.T_FLOAT_OUT)
             x = x1 - 0.32 * v
         axis = np.array([math.sin(tilt), math.cos(tilt)])
         top = np.array([x, yt])
