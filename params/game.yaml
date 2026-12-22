@@ -10,6 +10,8 @@ input:
   # 上下と同時に動かすと斜め合わせ。上下の sensitivity と同じ値なら、上下と左右で同じ手の動きが同じ角度になる
   yaw_sensitivity: 350.0
   yaw_band: 14.0       # 左右この範囲 [px] は竿が振れない（上下の rest_band と同じ役目）
+  # 画面: 全体図（釣り人の目線の透視図）を出すか。false ならウキの画面を縦いっぱいに使う。ゲーム中は O キーで切り替え
+  show_overview: false
 session:
   # アワセ検出: 竿を立てた量と構えた向きから振り出した量の和が trigger_window 秒以内に trigger_rise [rad] 以上で、
   # その速さが trigger_rate [rad/s] 以上。竿を下げる・振った竿を戻す動きは数えない
