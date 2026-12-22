@@ -181,3 +181,25 @@ def test_overview_camera_projects_right_as_right():
     assert cam.project((-3.0, 1.7, 0.0)) is None
     assert cam.horizon_y() < far[1]
     assert yaw_text(0.2).startswith("右") and yaw_text(-0.2).startswith("左") and yaw_text(0.0) == "正面"
+
+
+def test_session_lowering_and_returning_is_not_awase():
+    """ゲーム進行でも: 竿を下げる・速く構えに戻す・振った竿を戻すではアワセにならず、斜め上へ素早く動かすとなる。"""
+    from theawase.game.session import Phase
+
+    s = GameSession(seed=4)
+    dt, r = 1 / 60, s.rest_angle
+    for _ in range(60):
+        s.update(dt, r)
+    for k in range(30):
+        s.update(dt, r - 0.02 * k)  # マウスを下へ
+    for k in range(30):
+        s.update(dt, min(r - 0.6 + 0.03 * k, r))  # 速く構えに戻す
+    for k in range(40):
+        s.update(dt, r, min(0.005 * k, 0.2))  # ゆっくり右へ振る
+    for k in range(30):
+        s.update(dt, r, max(0.2 - 0.04 * k, 0.0))  # 速く戻す
+    assert s.phase is Phase.FISHING
+    for k in range(20):
+        s.update(dt, r + 0.02 * k, 0.015 * k)  # 斜め上へ素早く
+    assert s.phase is not Phase.FISHING

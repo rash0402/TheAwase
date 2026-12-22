@@ -449,6 +449,9 @@ class OverviewView:
     TARGET_FRACTION = 0.75  # 注視点の沖への距離（ウキまでの距離に対する割合）
     TARGET_DEPTH = -0.35  # 注視点の高さ [m]
     FOCAL_PER_PX = 470.0 / 170.0  # 焦点距離 / パネルの高さ
+    # 注視点を置く画面の横位置（パネル幅に対する割合）。右側には結果の表示が出るので、仕掛けは左寄りに描き、
+    # 竿を右へ振っても穂先と道糸が結果の表示に隠れないようにする
+    SCREEN_X = 0.3
 
     def __init__(self, rect: pygame.Rect):
         self.rect = rect
@@ -462,7 +465,7 @@ class OverviewView:
             fx = snap.float_top3[0] if snap.float_top3 else snap.float_top[0]
             target = np.array([self.TARGET_FRACTION * fx, self.TARGET_DEPTH, 0.0])
             self.cam = PerspectiveCamera(np.array(self.EYE), target, self.FOCAL_PER_PX * self.rect.h,
-                                         (self.rect.centerx, self.rect.top + 0.5 * self.rect.h))
+                                         (self.rect.left + self.SCREEN_X * self.rect.w, self.rect.top + 0.5 * self.rect.h))
         return self.cam
 
     @staticmethod

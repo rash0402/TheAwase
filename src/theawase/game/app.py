@@ -273,10 +273,11 @@ class App:
         if self.paused:
             text(scr, "一時停止中（P で再開）", (fv.centerx, fv.centery), 24, (250, 250, 250), anchor="center")
         if self.show_help and s.phase is not Phase.RESULT:
-            ov = self.overview.rect
-            y = ov.bottom - 8 - 17 * len(HELP_LINES)
+            # 操作説明はウキの画面の右上（fps の下）に。全体図の竿・ウキ・道糸に重ねない
+            fvr = self.float_view.rect
+            y = fvr.top + 32
             for ln in HELP_LINES:
-                text(scr, ln, (ov.right - 10, y), 12, SUBTEXT, anchor="topright")
+                text(scr, ln, (fvr.right - 10, y), 12, SUBTEXT, anchor="topright")
                 y += 17
         slow = " 処理落ち" if self.rt_ratio < 0.9 and not self.paused else ""
         text(scr, f"{self.fps:.0f} fps  実時間比 {self.rt_ratio:.2f}{slow}", (fv.right - 40, 12), 12, SUBTEXT, anchor="topright")
