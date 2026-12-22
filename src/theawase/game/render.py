@@ -171,8 +171,11 @@ class FloatProfile:
 class FloatView:
     SCALE = 3600.0  # px/m（1 目盛り 10 mm = 36 px）
     WIDTH_EXAGGERATION = 1.0  # 横方向の誇張なし（実物の太さ）
-    WATERLINE_MIN = 0.78  # 水面の画面内高さ（上からの割合）。トップが長く出たときは下げて全体を入れる
-    WATERLINE_MAX = 0.95
+    WATERLINE_REST = 0.80  # 水面の画面内高さ（上からの割合）。ふだんはここ（トップ 12 目盛りまで動かさずに入る）
+    WATERLINE_LOW = 0.985  # 食い上げでトップが高く出たときは、ここまで水面を下げてトップの先を入れる
+    WATERLINE_HIGH = 0.55  # 消し込みでトップが沈んだときは、ここまで水面を上げて水中のウキを見せる
+    HEADROOM = 30  # トップの先の上の余白 px
+    GHOST_DEPTH = 0.05  # 水中のウキが見えなくなっていく深さの尺度 m（透明度の e 倍減衰）
 
     def __init__(self, rect: pygame.Rect, profile: FloatProfile):
         self.profile = profile
@@ -198,7 +201,7 @@ class FloatView:
             a = int(rng.uniform(8, 28))
             c = tuple(min(255, v + a) for v in SKY_BOTTOM)
             pygame.draw.line(self.bg, c, (x, y), (x + ln, y))
-        self.waterline_y = rect.top + int(rect.h * self.WATERLINE_MIN)
+        self.waterline_y = rect.top + int(rect.h * self.WATERLINE_REST)
         self._wl = float(self.waterline_y)
 
     def reset(self) -> None:
@@ -222,11 +225,19 @@ class FloatView:
             self.cam_x += (fx - self.cam_x) * 0.1
         half = 0.38 * self.rect.w / self.SCALE
         self.cam_x = min(max(self.cam_x, fx - half), fx + half)
-        # エサ落ちでトップが長く出たら、水面を画面の下へずらしてトップ全体を入れる
-        need = self.rect.top + max(snap.float_top[1], 0.0) * self.SCALE + 36
-        lo = self.rect.top + self.rect.h * self.WATERLINE_MIN
-        hi = self.rect.top + self.rect.h * self.WATERLINE_MAX
-        self._wl += (min(max(need, lo), hi) - self._wl) * 0.08
+        # 食い上げ・エサ落ちでトップが高く出たら水面を下げ、消し込みで沈んだら水面を上げて水中のウキを見せる。
+        # ふだんの範囲（トップ 12 目盛りまで）では水面は動かさない
+        h = self.rect.h
+        top_y = snap.float_top[1]
+        target = self.rect.top + h * self.WATERLINE_REST
+        if top_y > 0.0:
+            target = max(target, self.rect.top + top_y * self.SCALE + self.HEADROOM)
+        else:
+            target = min(target, self.rect.bottom - min(-top_y + 0.035, 0.10) * self.SCALE)
+        target = min(max(target, self.rect.top + h * self.WATERLINE_HIGH), self.rect.top + h * self.WATERLINE_LOW)
+        # 見切れそうなときは速く、戻るときはゆっくり
+        rate = 0.25 if (target - self._wl) * (self._wl - (self.rect.top + h * self.WATERLINE_REST)) >= 0 else 0.05
+        self._wl += (target - self._wl) * rate
         self.waterline_y = int(round(self._wl))
         cy = (self.waterline_y - self.rect.centery) / self.SCALE
         return Camera(self.rect, (self.cam_x, cy), self.SCALE)
@@ -240,6 +251,44 @@ class FloatView:
                 self._last_ripple_t = snap.t
         self._last_top, self._last_t = top, snap.t
         self.ripples = [r for r in self.ripples if snap.t - r[1] < 2.0 and snap.t >= r[1]]
+
+    def _draw_ghost(self, surf, cam: Camera, segs, nrm, top_y: float) -> None:
+        """水面下のウキ（トップと胴）を、水の色に寄せて深さとともに薄く・ぼかして描く。"""
+        if not segs:
+            return
+        fade = min(max((0.01 - top_y) / 0.01, 0.0), 1.0)  # トップの先が水面を割ったら現れる
+        polys = []
+        xs, ys = [], []
+        for s0, s1, p0, p1 in segs:
+            d = -0.5 * (p0[1] + p1[1])
+            a = 235.0 * fade * math.exp(-d / self.GHOST_DEPTH)
+            if a < 4:
+                continue
+            r0 = self.profile.radius(s0 + 1e-7) * 2.2  # 屈折とぼけで少し太く見える
+            r1 = self.profile.radius(s1 - 1e-7) * 2.2
+            c = self.profile.color(0.5 * (s0 + s1))
+            c = tuple(int(0.45 * v + 0.55 * w) for v, w in zip(c, (70, 110, 105)))
+            pts = [cam.w2s(*(p0 + nrm * r0)), cam.w2s(*(p1 + nrm * r1)), cam.w2s(*(p1 - nrm * r1)), cam.w2s(*(p0 - nrm * r0))]
+            polys.append((pts, (*c, int(a))))
+            xs += [x for x, _ in pts]
+            ys += [y for _, y in pts]
+        if not polys:
+            return
+        box = pygame.Rect(int(min(xs)) - 12, int(min(ys)) - 12, int(max(xs) - min(xs)) + 24, int(max(ys) - min(ys)) + 24)
+        box = box.clip(self.rect)
+        if box.w <= 0 or box.h <= 0:
+            return
+        g = pygame.Surface(box.size, pygame.SRCALPHA)
+        for pts, col in polys:
+            pygame.draw.polygon(g, col, [(x - box.left, y - box.top) for x, y in pts])
+        # ぼかし（縮小して戻す）と、水面のゆらぎによる横の揺れ
+        k = 2
+        small = pygame.transform.smoothscale(g, (max(1, box.w // k), max(1, box.h // k)))
+        g = pygame.transform.smoothscale(small, box.size)
+        t = self._last_t or 0.0
+        for row in range(0, box.h, 4):
+            dx = int(round(1.5 * math.sin(row * 0.09 + t * 2.4)))
+            surf.blit(g, (box.left + dx, box.top + row), pygame.Rect(0, row, box.w, 4))
 
     def draw(self, surf: pygame.Surface, snap: Snapshot, line_len: float | None = None) -> None:
         self._update_ripples(snap)
@@ -257,6 +306,8 @@ class FloatView:
         off = (-self.rect.left, -self.rect.top)
         bot = np.array(snap.float_bottom)
         topp = np.array(snap.float_top)
+        ghost_segs = []
+        nrm = np.array([-1.0, 0.0])
         axis = topp - bot
         L = float(np.linalg.norm(axis))
         if L > 1e-6:
@@ -273,6 +324,7 @@ class FloatView:
             if axis[1] > 1e-9 and bot[1] < 0.0 < topp[1]:
                 brk.add(-bot[1] / axis[1])
             pts_s = sorted(x for x in brk if 0.0 <= x <= L)
+            ghost_segs: list = []
             xs: list[float] = []
             ys: list[float] = []
             for s0, s1 in zip(pts_s[:-1], pts_s[1:]):
@@ -281,6 +333,7 @@ class FloatView:
                 p0 = bot + axis * s0
                 p1 = bot + axis * s1
                 if 0.5 * (p0[1] + p1[1]) <= 0.0:
+                    ghost_segs.append((s0, s1, p0, p1))
                     continue
                 ex = self.WIDTH_EXAGGERATION
                 r0 = self.profile.radius(s0 + 1e-7) * ex
@@ -302,6 +355,10 @@ class FloatView:
                 a = cam.w2s(*(hl0 + nrm * 0.0003))
                 b = cam.w2s(*(topp + nrm * 0.0003 - axis * 0.001))
                 pygame.draw.line(layer, (255, 255, 255, 90), (a[0] + off[0], a[1] + off[1]), (b[0] + off[0], b[1] + off[1]), 1)
+
+        # 消し込み: 沈んだウキが水中にうっすら見える（深いほど薄く・ぼやける）
+        if L > 1e-6 and topp[1] < 0.01:
+            self._draw_ghost(surf, cam, ghost_segs, nrm, topp[1])
 
         # 映り込み（上下反転・減光・少し縮める）
         if L > 1e-6 and xs:

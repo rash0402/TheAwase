@@ -32,7 +32,7 @@ from theawase.game.config import load_game_config
 from theawase.game.session import GameSession, Phase, SessionConfig
 
 WINDOW = (1280, 720)
-OVERVIEW_H = 210
+OVERVIEW_H = 170
 RESULT_COLOR = {
     "hooked": (120, 240, 140), "self_hooked": (200, 220, 140), "foul": (240, 200, 100),
     "tippet_break": (250, 110, 90), "line_break": (250, 110, 90),
