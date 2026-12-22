@@ -8,6 +8,7 @@
 v0.2.0 で旧 Pygame 版を破棄し、描画から分離した**物理コア**（`src/theawase/core/`）をゼロから作り直した。
 ゲーム画面は `src/theawase/game/`（pygame-ce）。コアの `Snapshot` を読んで描画し、竿の仰角と左右の振り（マウス上下・左右、`App.rod_input`）を入力として渡す。
 魚の絵は `assets/fish/` の切り抜き画像（`game/fishart.py` の `PhotoHeraArtist`、作り直しは `tools/cut_fish_sprites.py`）。
+マウス → 竿角の対応（構えの基準の決め直し、一時停止）は `game/pointer.py`（描画非依存）。
 ゲーム側に正解タイミングの窓やゲージは持たない（結果は `classify_awase` で物理イベントから決める）。
 
 - フッキング成否は物理量だけで決める（魚の内部タイマーや判定時間窓を書き込まない）。
@@ -21,7 +22,7 @@ v0.2.0 で旧 Pygame 版を破棄し、描画から分離した**物理コア**�
 
 ```bash
 pip install -e ".[dev]"
-pytest                      # 全テスト（約 1 分）
+pytest                      # 全テスト（直列で約 20 分）
 pytest -m "not slow"        # フルシステムのアワセ試行を除く
 theawase                    # ゲーム起動
 theawase-sim --seconds 30   # ヘッドレス実行
@@ -46,7 +47,7 @@ theawase-sim --seconds 30   # ヘッドレス実行
 
 ## コーディング規約
 
-- **操作の設定**: マウス感度・アワセ検出・活性バーの初期値など物理でない値は `params/game.yaml`（`game/config.py`）。テストがコードの既定値との一致を検査する。
+- **操作の設定**: マウス感度・アワセ検出・活性バーの初期値など物理でない値は `params/game.yaml`（`game/config.py`）。テストがコードの既定値との一致を検査する。未知の節・項目やありえない値は読み込み時に項目名つきのエラーにする（物理側は `params.py` の `_POSITIVE`）。
 - **パラメータの集中管理**: 物理定数はすべて `core/params.py` の dataclass に置き、`params/default.yaml` を再生成して同期する
   （`save_params(CoreParams(), "params/default.yaml", header=...)`）。テスト `test_default_yaml_matches_code_defaults` が不一致を検出する。
 - 新しいパラメータには単位と区分（lit / derived / empirical / placeholder / standard / inherited / ext）を `P(...)` で付ける。

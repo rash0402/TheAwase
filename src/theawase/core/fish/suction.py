@@ -180,6 +180,10 @@ class MullerSuction:
         """口腔内の一様流速 u_in（奥向き正）。"""
         return self.flow_rate() / (math.pi * self.sp.cavity_radius**2)
 
+    def reach(self) -> float:
+        """流れ場が 0 になる口からの距離 [m]（flow_at の ξ_max·G）。これより遠い点は評価しなくてよい。"""
+        return self.sp.xi_max * max(self._g, 1e-4)
+
     def flow_at(self, p: np.ndarray, mouth: np.ndarray, axis: np.ndarray) -> np.ndarray:
         u = self._u
         if u == 0.0:

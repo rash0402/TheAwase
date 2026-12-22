@@ -45,11 +45,17 @@ class FishBody:
 
     # -- 幾何 -------------------------------------------------------------------
     def axis(self) -> np.ndarray:
-        return np.array([math.cos(self.psi), math.sin(self.psi)])
+        a = self.__dict__.get("_ax")
+        if a is None or a[0] != self.psi:
+            c, s = math.cos(self.psi), math.sin(self.psi)
+            a = self._ax = (self.psi, np.array([c, s]), np.array([-s, c]))
+            a[1].flags.writeable = a[2].flags.writeable = False
+        return a[1]
 
     def normal(self) -> np.ndarray:
         """背側方向（口座標系の e2）。"""
-        return np.array([-math.sin(self.psi), math.cos(self.psi)])
+        self.axis()
+        return self._ax[2]
 
     def mouth(self) -> np.ndarray:
         return self.pos + (self.p.mouth_offset + self.protrusion) * self.axis()

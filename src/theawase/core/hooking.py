@@ -500,6 +500,9 @@ class GeometricPunctureMouth:
             if mc.phase is HookPhase.CUTTING and mc.lam_rate <= 0.0 and drive * mc.c_p <= tp.cutting_force + tp.friction_per_depth * mc.z:
                 mc.lam_rate = 0.0
                 resist = drive
+                stuck = True
+            else:
+                stuck = False
             if mc.phase is HookPhase.SLIDING:  # 口の中を動くハリの水の抵抗（糸がたるめばこれで止まる）
                 v_rel = np.array([mc.lam_rate - u_w, 0.0])
                 resist = -float(fluid.sphere_drag(v_rel, r_h, p.env.rho_w, p.env.nu_w)[0])
@@ -594,7 +597,8 @@ class GeometricPunctureMouth:
                 else:
                     mc.low_tension_time = 0.0
             d_p_w = world_dir(d_p)
-            f_fish_acc += mc.f_t * d_p_w
+            # 静止中に組織（魚）が受けるのは駆動とつり合う分だけ（切断抵抗をそのまま渡すと、糸がたるんでも魚が引かれる）
+            f_fish_acc += (drive / mc.c_p if stuck else mc.f_t) * d_p_w
 
         n_done = i + 1
         tether.tension = t_mag

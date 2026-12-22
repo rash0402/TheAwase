@@ -8,7 +8,9 @@
 
 τ_line は道糸張力がヒンジまわりに作るトルク。竿の軸方向は剛（伸びない）で、
 先端は円弧上だけを動くので、曲げの「しなり遅れ」と「張力の吸収」が自然に出る。
-ヒンジ自体の並進加速度による慣性力（手元を大きく並進させた場合）は無視している。
+ヒンジ H は手元の並進だけでなく、竿を回すだけでも (1−γ)L·α̈ で加速する。先端の等価質量に働く
+その慣性力 −m ä_H の一般化力 −m γL (ä_H·∂e/∂β) を加える（省くと合わせの立ち上がりが速すぎた）。
+手元の入力は速度の階段なので、刻みごとのヒンジ速度の差 Δv_H を力積として β̇, ψ̇ に与える。
 
 穂先が水に入っている部分（先端リンクの y < 0 の区間）には、竿に垂直な相対速度 v_n による
 法線方向の抗力 dF = −½ ρ C_D(Re) d |v_n| v_n ds をかけ、ヒンジまわりのトルクとして加える。
@@ -19,6 +21,7 @@ C_D(Re) = a Re^b は道糸と同じ式（山邉ら 2005/2006）。付加質量�
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 import numpy as np
 
@@ -26,20 +29,28 @@ from theawase.core.fluid import line_cd
 from theawase.core.params import RodParams
 
 
+@lru_cache(maxsize=8)
 def _dir(e: float, a: float) -> np.ndarray:
-    """仰角 e・方位角 a（+x から +z へ）の単位ベクトル。"""
+    """仰角 e・方位角 a（+x から +z へ）の単位ベクトル（読むだけ。書き換えない）。"""
     ce = math.cos(e)
     return np.array([ce * math.cos(a), math.sin(e), ce * math.sin(a)])
 
 
+@lru_cache(maxsize=8)
 def _d_de(e: float, a: float) -> np.ndarray:
     se = math.sin(e)
     return np.array([-se * math.cos(a), math.cos(e), -se * math.sin(a)])
 
 
+@lru_cache(maxsize=8)
 def _d_da(e: float, a: float) -> np.ndarray:
     ce = math.cos(e)
     return np.array([-ce * math.sin(a), 0.0, ce * math.cos(a)])
+
+
+@lru_cache(maxsize=4)
+def _arange(n: int) -> np.ndarray:
+    return np.arange(n)
 
 
 class Rod:
@@ -76,6 +87,7 @@ class Rod:
         self.beta_dot = 0.0
         self.psi = 0.0
         self.psi_dot = 0.0
+        self._hinge_v = np.zeros(3)  # 前の刻みのヒンジの速度
 
     @staticmethod
     def _v3(v) -> np.ndarray:
@@ -159,7 +171,7 @@ class Rod:
             return 0.0, 0.0
         npts = max(int(self.p.water_drag_points), 1)
         ds = (self.radius - s0) / npts
-        s = s0 + (np.arange(npts) + 0.5) * ds
+        s = s0 + (_arange(npts) + 0.5) * ds
         db, da = _d_de(b, sa), _d_da(b, sa)
         v = self.hinge_velocity()[None, :] + s[:, None] * (self.beta_dot * db + self.psi_dot * da)[None, :]
         vn = v - (v @ e)[:, None] * e[None, :]  # 竿に垂直な速度
@@ -174,6 +186,13 @@ class Rod:
 
     def integrate(self, alpha, dt: float) -> None:
         a_b, a_s = (alpha, 0.0) if np.ndim(alpha) == 0 else (float(alpha[0]), float(alpha[1]))
+        hv = self.hinge_velocity()
+        dv, self._hinge_v = hv - self._hinge_v, hv
+        if dv.any():  # ヒンジの加速による慣性力の力積
+            b, s = self.beta, self.psi
+            c2 = max(math.cos(b) ** 2, 1e-3)
+            self.beta_dot -= float(dv @ _d_de(b, s)) / self.radius
+            self.psi_dot -= float(dv @ _d_da(b, s)) / (self.radius * c2)
         self.beta_dot += a_b * dt
         self.beta += self.beta_dot * dt
         self.psi_dot += a_s * dt

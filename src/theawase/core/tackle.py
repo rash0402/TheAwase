@@ -36,6 +36,7 @@ class PointBody:
         self.vel = np.zeros(3)
         self._u_prev: np.ndarray | None = None
         self.water_velocity = np.zeros(3)
+        self.wet = 1.0  # 水中にある割合（水面より上では浮力・付加質量・水の抗力が働かない）
         self.last_forces: dict[str, np.ndarray] = {}
 
     @property
@@ -51,12 +52,16 @@ class PointBody:
         return fluid.sphere_radius(self.volume)
 
     def effective_mass(self) -> float:
-        return self.mass + self.added_mass_coeff * self.env.rho_w * self.volume
+        return self.mass + self.added_mass_coeff * self.env.rho_w * self.volume * self.wet
+
+    def update_wet(self) -> None:
+        """水没率。水面の前後、球の直径の幅で直線的に切り替える。"""
+        self.wet = min(max(0.5 - float(self.pos[1]) / (2.0 * max(self.drag_radius, 1e-4)), 0.0), 1.0)
 
     def fluid_forces(self, u: np.ndarray, dt: float, grad_u: np.ndarray | None = None) -> dict[str, np.ndarray]:
         env = self.env
         rho = env.rho_w
-        v_disp = self.volume
+        v_disp = self.volume * self.wet
         out = {}
         if self._u_prev is not None and dt > 0.0:
             du = (u - self._u_prev) / dt
@@ -73,13 +78,21 @@ class PointBody:
         if self.fixed_cd is not None:
             speed = math.sqrt(float(v_rel @ v_rel))
             r = self.drag_radius
-            out["drag"] = -0.5 * rho * self.fixed_cd * math.pi * r * r * speed * v_rel
+            out["drag"] = -0.5 * rho * self.wet * self.fixed_cd * math.pi * r * r * speed * v_rel
         else:
-            out["drag"] = fluid.sphere_drag(v_rel, self.drag_radius, rho, env.nu_w, self.drag_shape_factor)
+            out["drag"] = self.wet * fluid.sphere_drag(v_rel, self.drag_radius, rho, env.nu_w, self.drag_shape_factor)
         out["weight"] = np.array([0.0, -(self.mass - rho * v_disp) * env.g, 0.0])
         return out
 
-    def acceleration(self, external: np.ndarray, u: np.ndarray, dt: float, grad_u: np.ndarray | None = None) -> np.ndarray:
+    def acceleration(self, external: np.ndarray, u: np.ndarray, dt: float, grad_u: np.ndarray | None = None,
+                     line_damping: tuple[float, np.ndarray] | None = None, line_stiffness: float = 0.0) -> np.ndarray:
+        """加速度。抗力は線形化して陰的に扱う（質量に dt·c を足すのと同じ）。
+
+        エサの落ちた軽いハリ（約 0.03 g）は、球の抗力とハリス半分の抗力 c が m/dt を超えると、陽的なオイラー法では
+        速度が毎刻み反転して発散し、偽の合わせ切れが出ていた（竿 0.6 rad / 0.15 s 以上）。
+        line_damping: (c, t) 糸の抗力の減衰係数 [kg/s] と糸の向き（糸に垂直な成分だけに働く）。
+        line_stiffness: 張った糸の軸方向のばね定数 [N/m]。与えると軸方向も陰的に扱う（質量に dt²·k を足すのと同じ）。
+        """
         # 2D（z = 0 の面）で与えられた外力・流速・流速勾配は 3D に埋め込む
         external, u = _pad3(external), _pad3(u)
         if grad_u is not None and grad_u.shape != (3, 3):
@@ -89,7 +102,16 @@ class PointBody:
         forces = self.fluid_forces(u, dt, grad_u)
         self.last_forces = forces
         total = forces["pressure_gradient"] + forces["added_mass_reaction"] + forces["drag"] + forces["weight"] + external
-        return total / self.effective_mass()
+        m = self.effective_mass()
+        v_rel = self.vel - u
+        sp = math.sqrt(float(v_rel @ v_rel))
+        c = math.sqrt(float(forces["drag"] @ forces["drag"])) / sp if sp > 1e-12 else 0.0
+        m_n = m + dt * c
+        if line_damping is None:
+            return total / m_n
+        c_l, t = line_damping
+        along = float(total @ t) * t
+        return along / (m_n + dt * dt * line_stiffness) + (total - along) / (m_n + dt * c_l)
 
     def integrate(self, acc: np.ndarray, dt: float) -> None:
         self.vel += acc * dt

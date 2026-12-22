@@ -87,10 +87,12 @@ class Groundbait:
         vel = np.zeros_like(pos)
         vel[:, 1] = -self.w_s[idx]
         # 魚の近くの粒子だけ流れを評価する（体の押しのけ流れは体の半径の数倍で十分小さい）
+        # water_velocity は全部の魚の流れの合計なので、どの魚に近くても 1 回だけ足す
+        near = np.zeros(len(pos), dtype=bool)
         for f in fish:
-            near = np.hypot(*(pos - f.body.pos).T) < p.flow_radius
-            for k in np.flatnonzero(near):
-                vel[k] += water_velocity(pos[k])
+            near |= np.hypot(*(pos - f.body.pos).T) < p.flow_radius
+        if near.any():
+            vel[near] += water_velocity(pos[near])
         if p.eddy_diffusivity > 0.0:
             pos = pos + self.rng.standard_normal(pos.shape) * math.sqrt(2.0 * p.eddy_diffusivity * h)
         pos = pos + vel * h

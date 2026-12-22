@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import types
 import typing
 from dataclasses import dataclass, field
@@ -91,7 +92,7 @@ class SuctionParams:
 
     gape_rest: float = P(0.005, "m", status="derived")
     gape_max: float = P(0.015, "m", status="derived")
-    t_peak_gape: float = P(0.034, "s", status="lit")
+    t_peak_gape: float = P(0.034, "s", status="derived")  # キンギョの値（Staab et al. 2012）。体格の補正なしで借用
     flow_peak_ratio: float = P(1.75, "-", status="lit")
     U_max: float = P(1.0, "m/s", status="placeholder")
     alpha_gape: float = P(2.0, "-", status="lit")
@@ -168,11 +169,13 @@ class TissueParams:
 
     f_rupture_0: float = P(0.8, "N", status="placeholder")
     f_rupture_inf: float = P(0.4, "N", status="placeholder")
-    v_sat: float = P(0.05, "m/s", status="lit")
-    tau_s: float = P(0.5, "s", status="lit")
-    k_static_1: float = P(26.0, "N/m", status="lit")
-    k_static_2: float = P(1.0e4, "N/m^2", status="lit")
-    k_dynamic: float = P(46.0, "N/m", status="lit")
+    # 飽和速度。論文の v_s は「動的な力が最大の 90% に達する速度 5δ_r/τ_s」（式 34–35、ブタ心臓と注射針で 35 と 70 mm/s）で、
+    # ここでは同じ桁の値を破断力の e 折れ速度として借りている（論文の定義そのものではない）
+    v_sat: float = P(0.05, "m/s", status="derived")
+    tau_s: float = P(0.5, "s", status="derived")  # 以下 k_dynamic まで、同論文のブタ心臓の値（口唇の実測ではない）
+    k_static_1: float = P(26.0, "N/m", status="derived")
+    k_static_2: float = P(1.0e4, "N/m^2", status="derived")
+    k_dynamic: float = P(46.0, "N/m", status="derived")
     cutting_force: float = P(0.2, "N", status="placeholder")
     friction_per_depth: float = P(50.0, "N/m", status="placeholder")
     # --- 拡張 ---
@@ -276,7 +279,7 @@ class FloatParams:
     # 軸方向の線形減衰 / 濡れ面積。山邉・熊本・西原（2007, スポーツ産業学研究 17(2):1–12）の c = 0.029 N·s/m（浸水面積 0.0123 m²）から
     side_damping_per_area: float = P(2.35, "N s/m^3", status="derived")
     contact_angle: float = P(1.5708, "rad", status="placeholder")  # π/2 で表面張力の鉛直成分ゼロ
-    # 動く接触線の粘性摩擦（周長あたり）。Guo et al. 2013（PRL 111, 064501）の ξ ≈ 0.8πdη から 0.8η。
+    # 動く接触線の粘性摩擦（周長あたり）。Guo et al. 2013（PRL 111, 026101）の ξ ≈ 0.8πdη から 0.8η。
     # 2026-12-21 以前は 0.5（実測の約 600 倍で、ウキ単体の減衰の大半を占めていた）
     contact_line_friction: float = P(0.0008, "Pa s", status="derived")
     # 接触角ヒステリシス Δcosθ = cosθ_r − cosθ_a。喫水線の静止摩擦 F_h = γ·πd·Δcosθ（メニスカスの不感帯）。
@@ -297,6 +300,7 @@ class BehaviorParams:
     hunger: float = P(0.6, "-", status="ext")
     caution: float = P(0.4, "-", status="ext")
     scent_threshold: float = P(2.0e-4, "kg/m^3", status="placeholder")
+    reapproach_distance: float = P(0.06, "m", status="placeholder")  # 品定め中に狙いがこれ以上離れたら寄り直す
     approach_speed: float = P(0.08, "m/s", status="placeholder")
     inspect_distance: float = P(0.035, "m", status="placeholder")
     inspect_time_mean: float = P(1.5, "s", status="placeholder")
@@ -344,6 +348,12 @@ class BehaviorParams:
     # 掛かり率は書き込まない（ユーザー判断 2026-12-21、調査メモ §7.20）。学術的な裏づけはない。1.0 で従来どおり
     dive_hold_factor: float = P(2.5, "-", status="empirical")
     dive_swallow_factor: float = P(4.0, "-", status="empirical")
+    # 潜行で沈み続ける時間の平均（指数分布）。過ぎたら保持したままその場に移る（食い上げの kuiage_rise_time と同じ形）。
+    # 終わりがないと、飲み込みと重なったときに 10 s・1 m 以上も潜り続けていた。実測はない
+    dive_time: float = P(1.0, "s", status="placeholder")
+    # 咥えた後の動き（上昇・潜行・後退）の速さを 0 から立ち上げる時間。いきなり目標の速さを指令すると、ハリスの
+    # 衝撃張力（速さ × √(ばね定数 × オモリの質量) ≒ 50 mN）がエサの保持力 bait.hook_hold_force に届き、潜った魚の大半が自分でハリを抜いていた。実測はない
+    motion_ramp_time: float = P(0.25, "s", status="placeholder")
     # 飲み込んだ魚はエサを食べている: その時点で保持時間の上限を swallow_hold_factor 倍に延ばす（吐き出しの決定は
     # 張力のハザードか延びた上限で起きる）。延ばさないと約 0.5 s 後に吐いて喉の狭まりが開き、エサが口腔へ戻っていた。
     # 「飲まれたら喉の奥に掛かる」に合わせた遷移で、学術的な裏づけはない。1.0 で従来どおり
@@ -351,6 +361,8 @@ class BehaviorParams:
     # 吐き出しの後の再吸い込み: 同じエサを繰り返し咥えては吐く（味の評価の繰り返し）。確率に活性 a を掛ける
     regrasp_prob: float = P(0.6, "-", status="placeholder")
     # ウワズリ: 空振り・すっぽ抜け・エサが目の前で跳ねたときに警戒し、泳層が浮く（文書 v0.2 §4.3 の Δc_miss, Δy_uw）
+    # 警戒と泳層の浮きを持ち越すのは、竿を動かしてから angler_blame_time 以内の出来事だけ。魚が自分で外したときは短く離れるだけ
+    angler_blame_time: float = P(1.0, "s", status="placeholder")
     miss_caution_gain: float = P(0.15, "-", status="placeholder")
     miss_rise: float = P(0.05, "m", status="placeholder")
     spook_speed: float = P(0.3, "m/s", status="placeholder")  # 魚の口から spook_radius 以内でエサがこれより速く動くと驚く
@@ -394,7 +406,7 @@ class GroundbaitParams:
 
     enabled: bool = P(True, "-", status="ext")  # False で粒子なし（サワリの狙いはエサの手前の決め打ちに戻る）
     on_upper: bool = P(True, "-", status="ext")  # 上バリがバラケ、下バリが食わせ（セット釣り）
-    upper_dissolve_factor: float = P(5.0, "-", status="placeholder")  # バラケのほどける速さ（bait.dissolve_rate に対する倍率）。径 8 mm が約 80 s で落ちる
+    upper_dissolve_factor: float = P(3.0, "-", status="placeholder")  # バラケのほどける速さ（bait.dissolve_rate に対する倍率）。待つだけなら径 8 mm が約 2 分半で落ちる（調査メモ §7.23）
     lower_dissolve_factor: float = P(0.2, "-", status="placeholder")  # 食わせ（グルテン・ウドン等）は持ちがよく、ほとんど溶けない［経験則］
     release_fraction: float = P(0.9, "-", status="placeholder")  # ほどけた体積のうち粒子になる割合（残りはその場で溶けて匂い）
     parcel_volume: float = P(1.5e-9, "m^3", status="ext")  # 代表粒子 1 個が表す体積（径 8 mm のエサの約 1/180）
@@ -422,7 +434,8 @@ class SimParams:
     dt_strike: float = P(1.0e-4, "s", status="placeholder")
     # --- 拡張 ---
     max_omega_dt: float = P(1.0, "-", status="ext")  # 安定条件（最大固有角振動数×刻み）。超えると自動分割
-    max_frame_time: float = P(0.1, "s", status="ext")
+    # 1 フレームで進める物理時間の上限。長くすると、計算が遅れたときに次のフレームがさらに重くなり数 fps まで落ちる
+    max_frame_time: float = P(0.0333, "s", status="ext")
     max_acceleration: float = P(5.0e3, "m/s^2", status="ext")
     max_angular_acceleration: float = P(5.0e4, "rad/s^2", status="ext")
     seed: int = P(0, "-", status="ext")
@@ -467,6 +480,8 @@ class ContactParams:
     front_alarm_prob: float = P(0.5, "-", status="placeholder")
     # 吐いた・抜けた直後のその魚とそのハリスは接触にしない（ハリスは口から出ていく途中で、体の脇を回る経路ではない）
     release_grace: float = P(0.5, "s", status="ext")
+    # 触れた点の外向きの法線が、竿の面の中で糸を押し出す向きにこの割合（余弦）も向いていなければ、横腹に触れたとみて体の脇を滑らせる
+    side_normal_cos: float = P(0.2, "-", status="placeholder")
 
 
 @dataclass(frozen=True)
@@ -596,6 +611,26 @@ def dump_yaml(params: CoreParams, with_units: bool = True, header: str = "") -> 
     return "\n".join(lines) + "\n"
 
 
+# 0 以下では計算が成り立たない項目（0 除算・負の質量や長さ）。読み込み時に項目名つきで止める
+_POSITIVE = frozenset(
+    f"{group}.{name}" for group, names in {
+        "env": "rho_w nu_w g",
+        "fish": "length mass frontal_area yaw_inertia body_depth body_width mouth_offset count",
+        "suction": "gape_rest gape_max t_peak_gape flow_peak_ratio duration cavity_length cavity_radius close_time mouth_width",
+        "hold": "gape_hold T_hold_median",
+        "expel": "duration",
+        "bait": "diameter density dissolve_flow_ref",
+        "hook": "mass density shank_length gap wire_diameter seat_depth",
+        "tissue": "v_sat tau_s lip_radius",
+        "line": "E main_diameter tippet_diameter tippet_length tippet_upper_length tippet_break main_break air_length "
+                "float_to_sinker sinker_mass sinker_density main_density main_links",
+        "rod": "length tip_mass_eq f1 prbm_gamma",
+        "float": "mark_spacing",
+        "scent": "diffusivity decay_length",
+        "groundbait": "parcel_volume max_parcels density diameter_median update_interval",
+        "sim": "dt_phys dt_strike max_omega_dt max_frame_time max_acceleration max_angular_acceleration",
+    }.items() for name in names.split()
+)
 _ANNOT_KEYS = {"value", "unit", "symbol", "status", "source", "note"}
 
 
@@ -630,6 +665,8 @@ def _build(cls: type, data: Any, path: str, base: Any = None) -> Any:
                 raise ValueError(f"{sub}: 単位が違います（ファイル: {unit!r}, 期待: {expected!r}）")
             raw = raw["value"]
         kwargs[k] = _convert(tp, raw, sub)
+        if sub in _POSITIVE and kwargs[k] is not None and kwargs[k] <= 0:
+            raise ValueError(f"{sub}: 0 より大きい値が必要です（{kwargs[k]!r}）")
     if base is not None:
         return dataclasses.replace(base, **kwargs)
     return cls(**kwargs)
@@ -654,8 +691,15 @@ def _convert(tp: Any, value: Any, path: str) -> Any:
             raise ValueError(f"{path}: 要素数 {len(args)} が必要です（{len(value)}）")
         return tuple(_convert(a, v, f"{path}[{i}]") for i, (a, v) in enumerate(zip(args, value)))
     if tp is float:
+        if isinstance(value, str):  # PyYAML は 1e-3（小数点なし）を文字列として読む
+            try:
+                value = float(value)
+            except ValueError:
+                pass
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise TypeError(f"{path}: 数値が必要です（{value!r}）")
+        if not math.isfinite(value):
+            raise ValueError(f"{path}: 有限の数値が必要です（{value!r}）")
         return float(value)
     if tp is int:
         if isinstance(value, bool) or not isinstance(value, int):

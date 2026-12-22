@@ -31,6 +31,7 @@ from theawase.game import fonts
 from theawase.game.render import SUBTEXT, TEXT, CatchShow, FloatProfile, FloatView, OverviewView, UnderwaterView, text
 from theawase.game.camera3d import yaw_text
 from theawase.game.config import load_game_config
+from theawase.game.pointer import PointerRod
 from theawase.game.session import GameSession, Phase, SessionConfig
 
 WINDOW = (1280, 720)
@@ -82,13 +83,10 @@ class App:
         self.session = session
         self.show_overview = show_overview  # 全体図（既定は出さず、ウキの画面を縦いっぱいに使う。O キーで切り替え）
         self.show_underwater = show_underwater
-        self.sensitivity = sensitivity  # px/rad
-        self.rest_band = rest_band  # 竿掛け: 構えた高さから ±この px の間は竿が動かない（手の小さな揺れを吸収）
-        self.yaw_sensitivity = yaw_sensitivity  # px/rad（0 で左右の振りなし）
-        self.yaw_band = yaw_band
-        self.ref_x = WINDOW[0] // 4
+        self.pointer = PointerRod(sensitivity, rest_band, yaw_sensitivity, yaw_band)
         self.show_help = True
         self.paused = False
+        self.pause_on_focus_loss = True
         flags = pygame.SCALED | pygame.RESIZABLE
         self.screen = pygame.display.set_mode(WINDOW, flags)
         pygame.display.set_caption("TheAwase — ヘラブナのアワセ")
@@ -98,13 +96,11 @@ class App:
         self.overview = OverviewView(pygame.Rect(0, WINDOW[1] - OVERVIEW_H, 640, OVERVIEW_H))
         self.underwater = UnderwaterView(pygame.Rect(640, 0, 640, WINDOW[1]), p)
         self._layout()
-        self.ref_y = WINDOW[1] - 40  # この高さが既定の竿角（構えたときのマウスの高さに合わせ直す）
-        pygame.mouse.set_pos((WINDOW[0] // 4, self.ref_y))
+        pygame.mouse.set_pos((WINDOW[0] // 4, WINDOW[1] - 40))
         self._round_seen = session.round_no
         self.fps = 0.0
         self.rt_ratio = 1.0
         # 起動直後はマウスの位置が分からないので、竿を既定角まで下ろすまで入力を使わない
-        self.armed = False
         self._try_arm()
 
     def _layout(self) -> None:
@@ -121,36 +117,38 @@ class App:
         """マウスが画面の下半分にあれば、その高さを既定の竿角として構える（竿が跳ねないように）。"""
         mx, my = pygame.mouse.get_pos()
         if my >= WINDOW[1] * self.ARM_ZONE:
-            self.ref_y = my
-            self.ref_x = mx
-            self.armed = True
+            self.pointer.arm(mx, my)
         return self.armed
 
-    def mouse_angle(self) -> float:
-        _, my = pygame.mouse.get_pos()
-        d = self.ref_y - my
-        # 竿掛けに置いている間（小さな揺れ）は動かない。帯の外は帯の端からの距離で連続に動く
-        d = math.copysign(max(abs(d) - self.rest_band, 0.0), d)
-        return self.session.rest_angle + d / self.sensitivity
+    @property
+    def armed(self) -> bool:
+        return self.pointer.armed
 
-    def mouse_yaw(self) -> float:
-        """マウスの左右 → 竿を左右に振る角 [rad]（右へ動かすと釣り人から見て右へ振る）。"""
-        if self.yaw_sensitivity <= 0.0:
-            return 0.0
-        mx, _ = pygame.mouse.get_pos()
-        d = mx - self.ref_x
-        d = math.copysign(max(abs(d) - self.yaw_band, 0.0), d)
-        return d / self.yaw_sensitivity
-
-    def rod_input(self) -> tuple[float, float]:
+    def rod_input(self, dt: float = 0.0) -> tuple[float, float]:
         """入力元 → (竿の仰角, 左右の振り)。別の入力元（姿勢センサーなど）はここを差し替える。"""
-        if not self.armed:
+        if self.paused:
+            return self.session.world.rod.hand_angle, self.session.yaw
+        if not self.armed and not self._try_arm():
             return self.session.rest_angle, 0.0
-        return self.mouse_angle(), self.mouse_yaw()
+        mx, my = pygame.mouse.get_pos()
+        self.pointer.track(dt, mx, my, self.session.yaw)
+        return self.session.rest_angle + self.pointer.angle(my), self.pointer.yaw(mx)
+
+    def set_paused(self, paused: bool) -> None:
+        """一時停止・再開。停止中に動いたマウスの分は竿に入れない。"""
+        if paused == self.paused:
+            return
+        self.paused = paused
+        if paused:
+            self.pointer.suspend(*pygame.mouse.get_pos())
+        else:
+            self.pointer.resume(*pygame.mouse.get_pos())
 
     def handle_event(self, ev) -> bool:
         if ev.type == pygame.QUIT:
             return False
+        if ev.type == pygame.WINDOWFOCUSLOST and self.pause_on_focus_loss:
+            self.set_paused(True)  # 窓の外で動かしたマウスが、戻った瞬間に合わせになるのを防ぐ
         if ev.type == pygame.KEYDOWN:
             k = ev.key
             if k in (pygame.K_ESCAPE, pygame.K_q):
@@ -160,12 +158,12 @@ class App:
                 self._layout()
             elif k in (pygame.K_SPACE, pygame.K_r):
                 self.session.recast()
-                self.paused = False
+                self.set_paused(False)
                 # 新しい投の竿は既定角から始まるので、マウスが既定角付近に戻るまで入力を使わない
-                self.armed = False
+                self.pointer.disarm()
                 self._try_arm()
             elif k == pygame.K_p:
-                self.paused = not self.paused
+                self.set_paused(not self.paused)
             elif k in (pygame.K_UP, pygame.K_DOWN):
                 step = self.session.cfg.activity_step
                 self.session.set_activity(self.session.activity + (step if k == pygame.K_UP else -step))
@@ -279,7 +277,8 @@ class App:
         text(scr, f"{s.round_no + 1} 投目　アワセ {s.attempts} 回　釣果 {s.hits} 枚（{rate}）", (12, 40), 15, TEXT)
         sc = s.score
         miss_line = "　".join(f"{k} {sc[key]}" for k, key in (("空振り", "miss"), ("すっぽ抜け", "slipped"), ("浅掛かり", "shallow"),
-                                                              ("スレ", "foul"), ("切れ", "tippet_break")) if sc[key])
+                                                              ("スレ", "foul"), ("ハリス切れ", "tippet_break"),
+                                                              ("道糸切れ", "line_break"), ("向こう合わせ", "self_hooked")) if sc[key])
         if miss_line:
             text(scr, miss_line, (12, 62), 13, SUBTEXT)
         self._draw_rod_meter(scr)
@@ -297,13 +296,14 @@ class App:
             for ln in HELP_LINES:
                 text(scr, ln, (fvr.right - 10, y), 12, SUBTEXT, anchor="topright")
                 y += 17
-        slow = " 処理落ち" if self.rt_ratio < 0.9 and not self.paused else ""
+        slow = " 処理落ち" if (self.rt_ratio < 0.9 or 0.0 < self.fps < 40.0) and not self.paused else ""
         text(scr, f"{self.fps:.0f} fps  実時間比 {self.rt_ratio:.2f}{slow}", (fv.right - 40, 12), 12, SUBTEXT, anchor="topright")
 
     # ------------------------------------------------------------------
     def run(self, max_frames: int | None = None, screenshot: str | None = None, demo: DemoBot | None = None,
             fixed_dt: float | None = None, screenshot_at: list[int] | None = None) -> None:
         clock = pygame.time.Clock()
+        self.pause_on_focus_loss = demo is None
         frame = 0
         last = time.perf_counter()
         running = True
@@ -319,9 +319,7 @@ class App:
                 angle = demo.angle(self.session)
                 yaw = 0.0
             else:
-                if not self.armed:
-                    self._try_arm()
-                angle, yaw = self.rod_input()
+                angle, yaw = self.rod_input(dt)
             self.update(dt, angle, yaw)
             self.draw()
             clock.tick(60 if fixed_dt is None else 0)
@@ -367,6 +365,7 @@ def main(argv: list[str] | None = None) -> int:
               rest_band=a.rest_band if a.rest_band is not None else inp.rest_band,
               yaw_sensitivity=inp.yaw_sensitivity, yaw_band=inp.yaw_band,
               show_overview=inp.show_overview or a.overview)
+    OverviewView.show_particles = UnderwaterView.show_particles = inp.show_particles
     try:
         app.run(max_frames=a.frames, screenshot=a.screenshot, demo=DemoBot() if a.demo else None,
                 fixed_dt=a.fixed_dt, screenshot_at=a.screenshot_at)

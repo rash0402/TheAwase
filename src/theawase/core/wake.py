@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import numpy as np
 
@@ -128,7 +129,7 @@ class WakeField:
         for r in self.rings:
             r.age += h
             r.impulse *= decay
-            mag = float(np.linalg.norm(r.impulse))
+            mag = math.sqrt(float(r.impulse @ r.impulse))
             if mag < p.drop_fraction * r.i0:
                 continue
             gamma = mag / (self.rho * math.pi * r.radius**2)
@@ -166,6 +167,7 @@ class WakeField:
         return point_source_velocity(points3, mouth3, -q, r_min) + point_source_velocity(points3, gill3, q, r_min)
 
 
+@lru_cache(maxsize=64)
 def fish_phase(name: str) -> float:
     """魚ごとの呼吸の位相（0〜1）。名前から決める（乱数列を消費しない）。"""
     return (sum(ord(c) * (k + 1) for k, c in enumerate(name)) % 97) / 97.0

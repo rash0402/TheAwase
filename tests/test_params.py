@@ -54,3 +54,18 @@ def test_type_errors_are_reported(tmp_path):
     (tmp_path / "t.yaml").write_text("rod:\n  f1: fast\n", encoding="utf-8")
     with pytest.raises(TypeError):
         load_params(tmp_path / "t.yaml")
+
+
+@pytest.mark.parametrize("text, name", [
+    ("sim:\n  dt_phys: 0.0\n", "sim.dt_phys"), ("line:\n  main_links: 0\n", "line.main_links"),
+    ("fish:\n  mass: -1.0\n", "fish.mass"), ("suction:\n  gape_max: .nan\n", "suction.gape_max"),
+])
+def test_impossible_values_are_rejected_with_name(tmp_path, text, name):
+    (tmp_path / "v.yaml").write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=name):
+        load_params(tmp_path / "v.yaml")
+
+
+def test_exponent_without_decimal_point_is_a_number(tmp_path):
+    (tmp_path / "e.yaml").write_text("sim:\n  dt_phys: 1e-3\n", encoding="utf-8")
+    assert load_params(tmp_path / "e.yaml").sim.dt_phys == pytest.approx(1e-3)

@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import collections
 import enum
+import logging
 import math
 from dataclasses import dataclass, field, replace
+
+import numpy as np
 
 from theawase.core.hooking import classify_awase
 from theawase.core.params import CoreParams
@@ -25,8 +28,7 @@ class SessionConfig:
     trigger_window: float = 0.35  # [s]
     trigger_rate: float = 0.4  # 立てている最中の角速度の下限 [rad/s]
     eval_time: float = 0.8  # アワセ開始から結果を確定するまでの物理時間 [s]
-    reset_tolerance: float = 0.06  # 打ち返し後、竿がこの角度差 [rad] 以内に戻るまで入力を待つ
-    angle_min_offset: float = -0.15  # 竿角の下限（既定角からの差）[rad]
+    angle_min_offset: float = 0.0  # 竿角の下限（既定角からの差）[rad]。0 = 竿掛けに置いた高さより下げない（下げると穂先が水中深く潜り、道糸ごとウキを引き込む）
     angle_max_offset: float = 1.0  # 竿角の上限（既定角からの差）[rad]
     activity: float = 0.5  # 魚の活性 a ∈ [0, 1] の初期値（ゲーム画面の活性バーで変えられる）
     yaw_limit: float = 0.8  # 竿を左右に振れる角の上限（構えた向きからの差の絶対値）[rad]
@@ -53,7 +55,17 @@ RESULT_TEXT = {
     "slipped": ("すっぽ抜け", "エサごと抜けた・ハリが滑った"),
     "miss": ("空振り", "口の中にハリがなかった"),
     "self_hooked": ("向こう合わせ", "魚が自分で掛かった"),
+    "sim_error": ("計算エラー", "この投は数えません"),
 }
+# すっぽ抜けの物理的な理由（world の slipped イベントの reason）
+SLIP_TEXT = {
+    "through": "ハリがどこにも当たらず口から抜けた",
+    "lip_slide": "ハリ先が唇に立たず滑った",
+    "opened": "口が開いてハリ先が外れた",
+    "pulled_out": "エサごと口から引き抜いた",
+}
+RELEASE_KINDS = ("expelled", "slipped", "shallow", "hooked", "tippet_break")
+log = logging.getLogger(__name__)
 
 CONTACT_TEXT = {"lip": "上下の唇", "wall": "口腔壁"}
 SITE_TEXT = {"upper": "上唇", "lower": "下唇", "corner": "口角", "wall": "口腔壁", "throat": "喉の奥（喉掛かり）"}
@@ -68,6 +80,7 @@ class RoundResult:
     details: list[str] = field(default_factory=list)
     awase_lift: float = 0.0  # 合わせで竿を立てた量 [rad]（開始から結果確定まで）
     awase_yaw: float = 0.0  # 合わせで竿を左右に振った量 [rad]（+ が釣り人から見て右）
+    struck: bool = True  # 釣り人が竿を立てた結果か（合わせの回数に数える）
 
 
 def direction_text(lift: float, yaw: float) -> str:
@@ -179,6 +192,7 @@ class GameSession:
         self.awase_t: float | None = None
         self.result: RoundResult | None = None
         self.result_t = 0.0
+        self._sim_failed = False
         self.detector.reset()
         self.detector.rest_angle = self.rest_angle
         self._state_log: collections.deque[tuple[float, str]] = collections.deque(maxlen=600)
@@ -212,26 +226,43 @@ class GameSession:
         angle は竿の仰角 [rad]（クランプ済みでなくてよい）。yaw は構えた向きからの左右の振り [rad]
         （+ が釣り人から見て右）。両方を同時に動かすと斜め合わせになる。
         """
+        raw_angle = angle
         angle = self.clamp_angle(angle)
         yaw = min(max(yaw, -self.cfg.yaw_limit), self.cfg.yaw_limit)
+        if raw_angle < self.angle_limits[0] - self.cfg.sweep_rest_tolerance:
+            # 竿掛けより下へ押し下げている手の左右のずれでは竿を振らない（竿は竿掛けに載ったまま）。
+            # 振ると横合わせと同じく道糸がウキを横へ引き、合わせに数えないのに仕掛けだけ引かれる
+            yaw = self.yaw
         self.yaw = yaw
         if self.landed:
             # 口掛かりの後は取り込みの演出だけ（ファイトはない）。物理は掛かった瞬間で止め、表示の時計だけ進める
             # （止めないと、竿を立てたままの手元で魚に引かれてハリスが切れ、軽くなったウキが浮き上がる）
             self.snapshot = replace(self.snapshot, t=self.snapshot.t + frame_dt)
             return self.snapshot
-        snap = self.sim.advance(frame_dt, HandInput(self.pivot, angle, self.rest_yaw + yaw))
-        self.snapshot = snap
         w = self.world
+        if self._sim_failed:
+            return self.snapshot
+        try:
+            snap = self.sim.advance(frame_dt, HandInput(self.pivot, angle, self.rest_yaw + yaw))
+        except (FloatingPointError, np.linalg.LinAlgError) as exc:
+            # 物理が発散した投だけを捨てて続ける（画面ごと落として釣果を失わない）。再現できるようシードと時刻を残す
+            log.error("物理計算が失敗しました（シード %d, 時刻 %.3f s）: %s", w.params.sim.seed, w.t, exc)
+            self._sim_failed = True
+            if self.phase is not Phase.RESULT:
+                self._finish(RoundResult("sim_error", w.t, *RESULT_TEXT["sim_error"], struck=False))
+            return self.snapshot
+        self.snapshot = snap
         if w.fish:
             self._state_log.append((w.t, w.fish[0].state_name))
         self._hand_log.append((w.t, w.rod.hand_angle, w.rod.hand_yaw - self.rest_yaw))
 
         if self.phase is Phase.FISHING:
-            t0 = self.detector.feed(w.t, w.rod.hand_angle, w.rod.hand_yaw - self.rest_yaw)
-            if w.result in ("hooked", "foul"):
-                # 合わせる前に掛かった（魚の反転などで刺さった）
-                self._finish(RoundResult("self_hooked", w.t, *RESULT_TEXT["self_hooked"]))
+            # 竿は竿掛けの高さで止まるが、判定には下げようとした手の動きを渡す（下げる手に混じる横ずれを数えないため）
+            a_feed = raw_angle if raw_angle < self.angle_limits[0] else w.rod.hand_angle
+            t0 = self.detector.feed(w.t, a_feed, w.rod.hand_yaw - self.rest_yaw)
+            early = self._result_without_awase()
+            if early is not None:
+                self._finish(early)
             elif t0 is not None:
                 self.phase = Phase.AWASE
                 self.awase_t = t0
@@ -243,12 +274,37 @@ class GameSession:
                 self._finish(self._make_result(kind_now, self.awase_t))
         return snap
 
+    def _result_without_awase(self) -> RoundResult | None:
+        """合わせを検出しないうちに結果が出たとき（ゆっくり立てて掛かった・魚が自分で掛かった・スレ・糸切れ）。"""
+        w = self.world
+        broken = next((e for e in w.events if e.kind == "tippet_break"), None)
+        kind = "tippet_break" if broken is not None else w.result
+        if kind not in ("hooked", "foul", "tippet_break", "line_break"):
+            return None
+        t0 = max(w.t - 4.0, 0.0)
+        log_ = [(t, a, y) for t, a, y in self._hand_log if t >= t0]
+        low = min(log_, key=lambda x: x[1] + abs(x[2])) if log_ else (w.t, self.rest_angle, 0.0)
+        lifted = (w.rod.hand_angle - low[1]) + abs(self.yaw) - abs(low[2])
+        struck = lifted > self.cfg.trigger_rise
+        if kind == "hooked" and not struck:
+            return self._make_result("self_hooked", w.t, struck=False)
+        res = self._make_result(kind, low[0] if struck else w.t, struck=struck)
+        if kind == "hooked":
+            res.title, res.subtitle = "口掛かり！", "聞き上げて掛けた"
+        elif kind == "foul" and not struck:
+            res.subtitle = "合わせる前に、口以外に掛かった"
+        elif not struck:
+            res.subtitle = "合わせる前に切れた"
+        return res
+
     def _finish(self, res: RoundResult) -> None:
         self.result = res
         self.result_t = self.world.t
         self.phase = Phase.RESULT
         self.score[res.kind] += 1
         self.history.append(res)
+        if self.world.guard_trips:
+            log.warning("加速度の安全ガードが %d 回作動しました（シード %d）", self.world.guard_trips, self.world.params.sim.seed)
 
     # ------------------------------------------------------------------
     def _fish_state_at(self, t: float) -> str | None:
@@ -264,20 +320,27 @@ class GameSession:
         """口掛かりの結果が出て、取り込みの演出中か。"""
         return self.phase is Phase.RESULT and self.result is not None and self.result.kind == "hooked"
 
-    def _make_result(self, kind: str, t0: float) -> RoundResult:
+    def _make_result(self, kind: str, t0: float, struck: bool = True) -> RoundResult:
+        """結果の説明。事後に分かる物理の事実だけを書く（合わせる前の手がかりは出さない）。"""
         title, sub = RESULT_TEXT[kind]
         details: list[str] = []
         ev = self.world.events
-        # 合わせ始めたとき、エサ（ハリ）は口の中にあったか
-        held_since = None
+        ev_kind = "hooked" if kind == "self_hooked" else kind
+        hit = next((e for e in ev if e.kind == ev_kind and (e.t >= t0 or not struck)), None)
+        # 合わせ始めたとき、エサ（ハリ）は口の中にあったか。2 本のハリを別々に数える
+        held: dict[str, float] = {}
         for e in ev:
             if e.t > t0:
                 break
             if e.kind == "capture":
-                held_since = e.t
-            elif e.kind in ("expelled", "slipped", "shallow", "hooked", "tippet_break"):
-                held_since = None
-        if held_since is not None:
+                held[e.detail["bait"]] = e.t
+            elif e.kind in RELEASE_KINDS:
+                held.pop(e.detail.get("bait"), None)
+        bait = hit.detail.get("bait") if hit is not None else None
+        held_since = held.get(bait) if bait in held else (min(held.values()) if held else None)
+        if not struck:
+            pass
+        elif held_since is not None:
             details.append(f"エサを吸い込んでから {t0 - held_since:.2f} 秒後に合わせた")
         else:
             st = self._fish_state_at(t0)
@@ -286,9 +349,16 @@ class GameSession:
                 details.append(f"エサはすでに口から出ていた（吸い込みから {t0 - last_cap:.2f} 秒）")
             elif st:
                 details.append(f"合わせたとき魚は「{st}」中だった")
-        hit = next((e for e in ev if e.kind == kind and e.t >= t0), None)
+        if kind == "miss" and held:
+            # ハリは口の中にあったのに掛からなかった: 「口の中になかった」とは別の失敗
+            if any(e.kind == "expelled" and e.t > t0 and e.detail.get("bait") in held for e in ev):
+                sub = "口の中にあったが、力が届く前に吐かれた"
+            else:
+                title, sub = "合わせが届かなかった", "口の中にあったが、ハリまで力が伝わらなかった"
         if hit is not None:
             d = hit.detail
+            if kind == "slipped":
+                sub = SLIP_TEXT.get(str(d.get("reason") or "").split("(")[0], sub)
             if d.get("swallowed"):
                 details.append("エサを飲み込まれていた（深掛かり）")
             if kind == "hooked" and d.get("site") == "throat":
@@ -303,9 +373,13 @@ class GameSession:
         if kind == "tippet_break":
             details.append(f"ハリスの強度 {self.world.params.line.tippet_break:.1f} N を超えた（最大 {peak:.1f} N）")
         lift, yaw = self._awase_motion(t0)
-        if kind != "self_hooked":
+        if struck:
+            amount = f"竿を立てた量: {math.degrees(lift):.0f}°"
+            if abs(yaw) > 0.05:
+                amount += f"、左右 {math.degrees(abs(yaw)):.0f}°"
+            details.append(amount)
             details.append(f"合わせの向き: {direction_text(lift, yaw)}")
-        return RoundResult(kind, t0, title, sub, details, lift, yaw)
+        return RoundResult(kind, t0, title, sub, details, lift, yaw, struck)
 
     def _awase_motion(self, t0: float) -> tuple[float, float]:
         """合わせ開始 t0 から今までに竿を立てた量と左右に振った量（開始時の角度からの最大の変化）。"""
@@ -322,7 +396,7 @@ class GameSession:
     # ------------------------------------------------------------------
     @property
     def attempts(self) -> int:
-        return sum(v for k, v in self.score.items() if k != "self_hooked")
+        return sum(r.struck for r in self.history)
 
     @property
     def hits(self) -> int:

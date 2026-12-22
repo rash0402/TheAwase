@@ -351,3 +351,79 @@ def test_dive_hold_is_longer():
         b._begin_hold(0.0, 1.0)
         durations[name] = b.duration
     assert durations["dive"] == pytest.approx(durations["stay"] * CoreParams().behavior.dive_hold_factor)
+
+
+def _diving_brain(**behavior):
+    p = CoreParams().override({"behavior": {"hold_motion_prior": [0.0, 0.0, 1.0, 0.0], **behavior}})
+    b = HeraBrain(p.behavior, p.hold, np.random.default_rng(0))
+    b._begin_hold(0.0, 1.0)
+    return p, b
+
+
+def test_hold_extensions_do_not_multiply():
+    """潜行と飲み込みが重なっても、保持時間の倍率は掛け合わせず大きい方を使う（以前は 7.5 倍、最長 14 s）。"""
+    p, b = _diving_brain()
+    base = b.hold_base
+    assert b.duration == pytest.approx(base * p.behavior.dive_hold_factor)
+    b._extend_hold(p.behavior.swallow_hold_factor)
+    assert b.duration == pytest.approx(base * max(p.behavior.dive_hold_factor, p.behavior.swallow_hold_factor))
+
+
+def test_dive_ends_and_mouth_speed_is_limited():
+    """潜行は dive_time 程度で終わってその場の保持に移り、回転と並進を合わせた口の速さは hold_dive_speed を超えない。"""
+    p, b = _diving_brain(swallow_rate=0.0)
+    b.duration = 1e9
+    obs = _obs(0.0, 0.0)
+    obs.holding = True
+    obs.pos = obs.mouth - np.array([p.fish.mouth_offset, 0.0])
+    dt, psi_prev, v_max = 1e-3, 0.0, 0.0
+    while b.timer < b.dive_end:
+        cmd = b.decide(obs, dt)
+        turn = abs(cmd.psi_des - psi_prev) / dt
+        psi_prev = obs.psi = cmd.psi_des
+        v_max = max(v_max, abs(cmd.v_des[1]) + turn * p.fish.mouth_offset)
+        assert b.timer < 20.0
+    b.decide(obs, dt)
+    assert v_max <= p.behavior.hold_dive_speed * 1.01
+    assert b.style.name == "TSUN"
+
+
+@pytest.mark.slow
+def test_diving_fish_does_not_pull_hook_out_by_itself():
+    """竿を動かさなければ、潜った魚が自分の引きでハリをエサから抜くことはない（以前は取り込みの約 0.3 s 後に大半が抜けた）。"""
+    for seed in (1, 3, 8):
+        w = bite_ready_world(CoreParams().override({"behavior": {"hold_motion_prior": [0.0, 0.0, 1.0, 0.0]}}), seed=seed)
+        sim = Simulator(w)
+        assert run_until(sim, lambda w: w.fish[0].held is not None, 2.0)
+        assert run_until(sim, lambda w: w.fish[0].held is None, 6.0)
+        assert not any(e.kind == "slipped" for e in w.events)
+        assert any(e.kind == "expelled" for e in w.events)
+
+
+def test_only_anglers_action_raises_caution():
+    """竿を動かしていないときに魚が自分でエサを外しても、警戒・泳層の浮き（ウワズリ）はたまらない。"""
+    for moved in (False, True):
+        w = _inspect_world(0, nibble_rate=0.0)
+        if moved:
+            w.set_hand(w.rod.pivot, w.rod.hand_angle, (0.0, 0.0), 1.0)
+        w.run(0.001)
+        w._alarm(w.fish[0], "pulled_out")
+        assert w.fish[0].brain.state is HeraState.RETREAT
+        assert (w.mood_out().caution_extra > 0.0) is moved
+        assert (w.mood_out().rise > 0.0) is moved
+
+
+def test_atari_labeler_ignores_settling_and_tails():
+    """打ち込み直後の高いトップを食い上げに、ツンの出だし・尾をサワリに数えない。"""
+    from theawase.core.atari import label_series
+
+    dt = 0.005
+    ts = np.arange(0.0, 8.0, dt)
+    h = 16.0 - 6.0 * np.clip(ts / 2.0, 0.0, 1.0)  # トップが全部出た状態から 2 s でなじむ
+    assert not [e.label for e in label_series(ts, h, h0=13.0) if e.label == "kuiage"]
+    h = np.full_like(ts, 10.0)
+    h -= np.clip((ts - 4.0) / 0.1, 0.0, 1.0) * 1.5 * (ts < 4.6)  # ツン
+    m = ts >= 4.6
+    h[m] = 8.5 + 1.5 * np.clip((ts[m] - 4.6) / 0.5, 0.0, 1.0)  # 戻り
+    lab = [e.label for e in label_series(ts, h, h0=13.0)]
+    assert lab == ["tsun"], lab

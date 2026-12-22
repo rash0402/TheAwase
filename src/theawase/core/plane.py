@@ -46,7 +46,10 @@ class FishPlane:
 
     @property
     def cs(self) -> tuple[float, float]:
-        return math.cos(self.yaw), math.sin(self.yaw)
+        c = self.__dict__.get("_cs")
+        if c is None or c[0] != self.yaw:
+            c = self.__dict__["_cs"] = (self.yaw, (math.cos(self.yaw), math.sin(self.yaw)))
+        return c[1]
 
     @property
     def xr(self) -> float:

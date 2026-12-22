@@ -37,9 +37,18 @@ class Simulator:
         return self._hand
 
     def advance(self, frame_dt: float, hand: HandInput | None = None) -> Snapshot:
-        frame_dt = min(max(frame_dt, 0.0), self.world.params.sim.max_frame_time)
+        limit = self.world.params.sim.max_frame_time
+        frame_dt = max(frame_dt, 0.0)
         start = self._hand
         end = hand or start
+        if frame_dt > limit:
+            # 計算が追いつかないときは物理時間を切り詰める。手元の動きも同じ割合だけ進め、残りは次のフレームへ回す
+            # （全部を短い物理時間に押し込むと、同じ手の動きでも合わせが速く強くなる）
+            r = limit / frame_dt
+            p0, p1 = rod3(np.array(start.pivot, float)), rod3(np.array(end.pivot, float))
+            end = HandInput(tuple(p0 + (p1 - p0) * r), start.angle + (end.angle - start.angle) * r,
+                            start.yaw + (end.yaw - start.yaw) * r)
+            frame_dt = limit
         self._acc += frame_dt
         n = int(self._acc / self.dt + 1e-9)
         self._acc -= n * self.dt
