@@ -281,7 +281,8 @@ def test_crowding_brings_line_touches():
     接触は魚の動きしだいで、6 尾・15 s で出るのは 12 シード中 4 シード（2026-12-22）。仕掛けを 3D にし、匂いと狙いを
     3D の距離で測るようにした後は 12 シード中 2 シード（5, 8）、バラケの溶ける速さを 6 割にした後は 7, 8, 11 など 3〜4 シード。以前はシード 0〜3 のうち
     2 つで出ていたが、体の脇にある糸を途中から押し出す瞬間移動（§7.22）を数えたものだったので、シードを取り直した。
-    どの接触も押しのけ量ほぼ 0 から始まる（始まらなければ糸が瞬間移動している。実測は 0.2 mm 未満、§7.24）。
+    魚の行動を直した後（§7.26）も 12 シード中 4 シード（0, 1, 4, 11）で割合は変わらず、出るシードだけが入れ替わった。
+    どの接触も押しのけ量ほぼ 0 から始まる（始まらなければ糸が瞬間移動している。実測は 0.3 mm 未満、§7.24）。
     """
     def touches(count, seed, seconds=15.0):
         w = World(CoreParams().override({"fish": {"count": count}, "sim": {"seed": seed}}))
@@ -302,5 +303,6 @@ def test_crowding_brings_line_touches():
         return sum(e.kind == "line_touch" for e in w.events)
 
     assert touches(1, 2) == 0
-    assert touches(6, 1) == 0  # 以前は上下のハリスが 14〜53 mm 瞬間移動していたシード
-    assert sum(touches(6, seed) > 0 for seed in (5, 7, 8, 11)) >= 2  # 5 は横腹に触れた糸が 4.4 mm 跳んでいたシード
+    touches(6, 5)  # 糸が跳ばないことだけを見る（以前は横腹に触れた糸が 4.4 mm 跳んでいたシード）
+    # 1 は以前、上下のハリスが 14〜53 mm 瞬間移動していたシード
+    assert sum(touches(6, seed) > 0 for seed in (0, 1, 4, 11)) >= 2
