@@ -176,7 +176,7 @@ class App:
             self.float_view.reset()
             self.overview.reset()
             self.underwater.reset()
-        elif dt > 0:
+        elif dt > 0 and not self.session.landed:
             self.rt_ratio = 0.9 * self.rt_ratio + 0.1 * ((self.session.world.t - t_sim0) / dt)
 
     # ------------------------------------------------------------------
@@ -210,7 +210,7 @@ class App:
     def _draw_activity(self, scr) -> None:
         """魚の活性バー（↑↓ で変える）。"""
         a = self.session.activity
-        x, y, w, h = 12, 80, 110, 9
+        x, y, w, h = 12, 88, 110, 9
         text(scr, "活性", (x, y + h // 2), 13, SUBTEXT, anchor="midleft")
         r = pygame.Rect(x + 34, y, w, h)
         pygame.draw.rect(scr, (40, 50, 50), r)
