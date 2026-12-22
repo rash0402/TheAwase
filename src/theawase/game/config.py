@@ -20,6 +20,8 @@ class InputConfig:
     yaw_band: float = 14.0  # 構えた位置から左右この px までは竿が振れない
     # 画面: 全体図（釣り人の目線の透視図）を出すか。出さないときはウキの画面を縦いっぱいに使う。ゲーム中は O キーで切り替え
     show_overview: bool = False
+    # バラケの粒子を描くか。描かなくても粒子の計算（沈降・匂い・サワリ）は続く
+    show_particles: bool = False
 
 
 def load_game_config(path: str | Path | None = None) -> tuple[InputConfig, SessionConfig]:

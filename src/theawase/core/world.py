@@ -465,18 +465,19 @@ class World:
 
     def _substeps(self, dt: float) -> int:
         # ウキに掛かる糸（道糸の端の区間・ウキ〜オモリ）の、回転を含むウキの見かけの質量での固有角振動数の和。
-        # 細いウキは回転の慣性が小さい。ウキが傾いたり速く振れたりしているときは、この見積もりの 0.6 倍の
-        # ω·dt でも道糸の張り・たるみとウキの振れが毎刻み入れ替わって発散した（斜め合わせで確認）ので、
-        # そのときだけ余裕を 3 倍（ω で √3 倍）にする
+        # 細いウキは回転の慣性が小さい。ウキが速く振れているときは、この見積もりの 0.6 倍の ω·dt でも
+        # 道糸の張り・たるみとウキの振れが毎刻み入れ替わって発散した（斜め合わせで確認）ので、そのときだけ
+        # 余裕を 3 倍（ω で √3 倍）にする。傾いているだけのときは、法線抗力を陰的に解くようにしてからは
+        # 細かくしなくても安定する（斜め 0〜90°・3 シードでガード作動 0）。傾いたウキは合わせの後や竿を
+        # 下げた後に数秒続き、その間ずっと刻みが 2 倍になって計算が実時間に追いつかなくなっていた
         fl = self.float
-        e = fl.e
         m_n = getattr(fl, "_m_normal", fl.mass)
         i_eff = getattr(fl, "_i_eff", fl.inertia)
         w2_float = 0.0
         for s_pt, k in ((self.main_attach_s, self.main_line.stiffness), (0.0, self.lower_line.stiffness)):
             r = s_pt - fl.s_com
             w2_float += k * (1.0 / m_n + r * r / i_eff)
-        if e[1] < math.cos(0.1) or float(fl.w @ fl.w) > 25.0:
+        if float(fl.w @ fl.w) > 25.0:
             w2_float *= 3.0
         m_s = self.sinker.effective_mass()
         m_fl = fl.axial_mass
@@ -563,7 +564,8 @@ class World:
             b, pl = f.body, f.plane
             c3 = pl.point(b.pos)
             e1, e2 = pl.vec(b.axis()), pl.vec(b.normal())
-            E = np.vstack((e1, e2, np.cross(e1, e2))) / semi[:, None]
+            e3 = np.array([e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]])
+            E = np.vstack((e1, e2, e3)) / semi[:, None]
             q0 = E @ (pa - c3)
             qd = E @ d2
             if float(q0 @ q0) > (1.0 + math.sqrt(float(qd @ qd))) ** 2:

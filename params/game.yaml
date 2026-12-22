@@ -12,6 +12,7 @@ input:
   yaw_band: 14.0       # 左右この範囲 [px] は竿が振れない（上下の rest_band と同じ役目）
   # 画面: 全体図（釣り人の目線の透視図）を出すか。false ならウキの画面を縦いっぱいに使う。ゲーム中は O キーで切り替え
   show_overview: false
+  show_particles: false  # バラケの粒子を描くか（描かなくても粒子の計算は続く）
 session:
   # アワセ検出: 竿を立てた量と構えた向きから振り出した量の和が trigger_window 秒以内に trigger_rise [rad] 以上で、
   # その速さが trigger_rate [rad/s] 以上。竿を下げる・振った竿を戻す動きは数えない
@@ -20,7 +21,7 @@ session:
   trigger_rate: 0.4    # 立てている最中の角速度の下限 [rad/s]
   eval_time: 0.8       # アワセ開始から結果を確定するまでの物理時間 [s]
   reset_tolerance: 0.06
-  angle_min_offset: -0.15
+  angle_min_offset: 0.0  # 竿掛けの高さより下げない（穂先が潜って道糸がウキを引き込むため）
   angle_max_offset: 1.0
   # 魚の活性 a（0〜1）の初期値。ゲーム中は ↑↓ キーの活性バーで変えられる。
   # 高いほど寄りが早く品定めが短く、食い上げ・消し込みが増える。低いほど弱く吸い込む「ムズッ」が増える（調査メモ §7.13）

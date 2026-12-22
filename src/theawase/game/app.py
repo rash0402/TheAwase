@@ -367,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
               rest_band=a.rest_band if a.rest_band is not None else inp.rest_band,
               yaw_sensitivity=inp.yaw_sensitivity, yaw_band=inp.yaw_band,
               show_overview=inp.show_overview or a.overview)
+    OverviewView.show_particles = UnderwaterView.show_particles = inp.show_particles
     try:
         app.run(max_frames=a.frames, screenshot=a.screenshot, demo=DemoBot() if a.demo else None,
                 fixed_dt=a.fixed_dt, screenshot_at=a.screenshot_at)

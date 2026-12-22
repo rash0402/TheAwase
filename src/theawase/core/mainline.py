@@ -168,13 +168,14 @@ class SinkingLine:
         rhs -= h * kv[:-1]
         rhs *= h
 
-        A = np.zeros((3 * n, 3 * n))
-        for i in range(n):
-            blk = m[i] * np.eye(3) + h * C[i] + G[i] + G[i + 1]
-            A[3 * i:3 * i + 3, 3 * i:3 * i + 3] = blk
-            if i + 1 < n:
-                A[3 * i:3 * i + 3, 3 * i + 3:3 * i + 6] = -G[i + 1]
-                A[3 * i + 3:3 * i + 6, 3 * i:3 * i + 3] = -G[i + 1]
+        # ブロック三重対角の行列を一度に組む（質点ごとのループは遅い）
+        A4 = np.zeros((n, 3, n, 3))
+        idx = np.arange(n)
+        A4[idx, :, idx, :] = m[:, None, None] * eye + h * C + G[:-1] + G[1:]
+        if n > 1:
+            A4[idx[:-1], :, idx[1:], :] = -G[1:-1]
+            A4[idx[1:], :, idx[:-1], :] = -G[1:-1]
+        A = A4.reshape(3 * n, 3 * n)
         dv = np.linalg.solve(A, rhs.reshape(-1)).reshape(n, 3)
         self.v = v + dv
         self.x = x + h * self.v

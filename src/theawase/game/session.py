@@ -26,7 +26,7 @@ class SessionConfig:
     trigger_rate: float = 0.4  # 立てている最中の角速度の下限 [rad/s]
     eval_time: float = 0.8  # アワセ開始から結果を確定するまでの物理時間 [s]
     reset_tolerance: float = 0.06  # 打ち返し後、竿がこの角度差 [rad] 以内に戻るまで入力を待つ
-    angle_min_offset: float = -0.15  # 竿角の下限（既定角からの差）[rad]
+    angle_min_offset: float = 0.0  # 竿角の下限（既定角からの差）[rad]。0 = 竿掛けに置いた高さより下げない（下げると穂先が水中深く潜り、道糸ごとウキを引き込む）
     angle_max_offset: float = 1.0  # 竿角の上限（既定角からの差）[rad]
     activity: float = 0.5  # 魚の活性 a ∈ [0, 1] の初期値（ゲーム画面の活性バーで変えられる）
     yaw_limit: float = 0.8  # 竿を左右に振れる角の上限（構えた向きからの差の絶対値）[rad]
@@ -212,8 +212,13 @@ class GameSession:
         angle は竿の仰角 [rad]（クランプ済みでなくてよい）。yaw は構えた向きからの左右の振り [rad]
         （+ が釣り人から見て右）。両方を同時に動かすと斜め合わせになる。
         """
+        raw_angle = angle
         angle = self.clamp_angle(angle)
         yaw = min(max(yaw, -self.cfg.yaw_limit), self.cfg.yaw_limit)
+        if raw_angle < self.angle_limits[0] - self.cfg.sweep_rest_tolerance:
+            # 竿掛けより下へ押し下げている手の左右のずれでは竿を振らない（竿は竿掛けに載ったまま）。
+            # 振ると横合わせと同じく道糸がウキを横へ引き、合わせに数えないのに仕掛けだけ引かれる
+            yaw = self.yaw
         self.yaw = yaw
         if self.landed:
             # 口掛かりの後は取り込みの演出だけ（ファイトはない）。物理は掛かった瞬間で止め、表示の時計だけ進める
@@ -228,7 +233,9 @@ class GameSession:
         self._hand_log.append((w.t, w.rod.hand_angle, w.rod.hand_yaw - self.rest_yaw))
 
         if self.phase is Phase.FISHING:
-            t0 = self.detector.feed(w.t, w.rod.hand_angle, w.rod.hand_yaw - self.rest_yaw)
+            # 竿は竿掛けの高さで止まるが、判定には下げようとした手の動きを渡す（下げる手に混じる横ずれを数えないため）
+            a_feed = raw_angle if raw_angle < self.angle_limits[0] else w.rod.hand_angle
+            t0 = self.detector.feed(w.t, a_feed, w.rod.hand_yaw - self.rest_yaw)
             if w.result in ("hooked", "foul"):
                 # 合わせる前に掛かった（魚の反転などで刺さった）
                 self._finish(RoundResult("self_hooked", w.t, *RESULT_TEXT["self_hooked"]))

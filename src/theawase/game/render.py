@@ -447,6 +447,7 @@ class OverviewView:
     3D の座標（Snapshot の *3 項目, x 沖・y 上・z 釣り人から見て右）を camera3d で投影する。
     手元に近い竿の元は画面の下へはみ出す（釣り人の目に入る範囲）。
     """
+    show_particles = False  # バラケ粒子を描くか（計算は描かなくても続く。game.yaml input.show_particles）
 
     EYE = (-2.0, 1.7, -0.3)  # カメラ位置 [m]（手元の後ろ上、わずかに左）
     TARGET_FRACTION = 0.75  # 注視点の沖への距離（ウキまでの距離に対する割合）
@@ -492,7 +493,7 @@ class OverviewView:
             if len(pts) == 2:
                 pygame.draw.line(surf, (28, 62, 70), pts[0], pts[1], 1)
         # 水中（下から順に）: バラケ粒子・魚・ハリス・エサ・オモリ
-        for x, y in snap.particles:
+        for x, y in (snap.particles if self.show_particles else ()):
             q = cam.project((x, y, 0.0))
             if q is not None:
                 surf.set_at((int(q[0]), int(q[1])), (170, 150, 105))
@@ -579,6 +580,7 @@ def _tail(length: float, depth: float) -> list[tuple[float, float]]:
 
 
 class UnderwaterView:
+    show_particles = False  # バラケ粒子を描くか（計算は描かなくても続く。game.yaml input.show_particles）
     SCALE = 470.0
     INSET_SCALE = 5000.0
 
@@ -655,7 +657,7 @@ class UnderwaterView:
 
     def _draw_particles(self, surf, cam: Camera, snap: Snapshot, size: int) -> None:
         """バラケ粒子（代表粒子）。溶けて可溶分が減るほど薄くする。"""
-        if not snap.particles:
+        if not snap.particles or not self.show_particles:
             return
         for (x, y), c in zip(snap.particles, snap.particle_soluble):
             sx, sy = cam.w2s(x, y)
