@@ -37,9 +37,9 @@ class SessionConfig:
     # 手でマウスを下へ動かすと左右にもずれるので、それを横合わせと取らない
     sweep_rest_tolerance: float = 0.02
     sweep_drop_tolerance: float = 0.03
-    # 横の振りだけでは合わせにしない。立てた量が横に振り出した量のこの倍以上あるときだけ数える（0.36 = tan 20°、
-    # 水平から 20° より上向きの斜め合わせ）。手の自然なぶれで横の動きにわずかな上向きが混じっても合わせにしない
-    min_lift_ratio: float = 0.36
+    # 横の振りだけでは合わせにしない。立てた量が trigger_rise に届き、かつ横に振り出した量のこの倍以上あるときだけ数える
+    # （0.5 ≈ tan 27°: 水平から 27° より上向き、真上から 63° までの斜め合わせ）。横振りの軌跡が弧を描いて上に膨らんでも合わせにしない
+    min_lift_ratio: float = 0.5
     activity_step: float = 0.1  # 活性バーの 1 回の操作での変化量
 
 
@@ -161,7 +161,9 @@ class AwaseDetector:
             best = lift + swept
             # 竿を立てる成分を伴わない横の振りは合わせにしない（斜め合わせは、横の振り出しの min_lift_ratio 倍以上
             # 立てていれば数える。既定 0.36 = tan 20°: 水平から 20° より上向きの振り）
-            lift_ok = lift > 0.0 and lift >= c.min_lift_ratio * swept
+            # 立てる量そのものも trigger_rise に届くこと（横の振りは向きを決めるだけで、合わせの引き金にはしない）。
+            # 手首や肘を支点にマウスを横へ振ると軌跡が上に膨らむ弧になり、立てる量と横の量の和で引き金を引いていた
+            lift_ok = lift >= c.trigger_rise and lift >= c.min_lift_ratio * swept
         if best >= c.trigger_rise and rate >= c.trigger_rate and lift_ok:
             # 動かし始め = 最低点付近にあった最後の時刻
             a0, s0 = self.hist[i_start][1], self.hist[i_start][2]

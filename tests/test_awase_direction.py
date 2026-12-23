@@ -264,6 +264,11 @@ def test_lowering_with_sideways_hand_drift_is_not_awase():
     # 構えの高さで横へ振るだけは合わせにしない。斜め上・上は合わせ
     det = AwaseDetector(SessionConfig(), rest_angle=-0.167)
     assert _feed_series(det, _mouse_series([(0, 800 * t) for t in ts])) is None
+    # 横振りの軌跡が上に膨らむ弧（手首・肘が支点）でも合わせにしない（実機の報告「竿を横に動かすだけで合わせになる」）
+    for bulge in (20.0, 40.0, 60.0):
+        det = AwaseDetector(SessionConfig(), rest_angle=-0.167)
+        arc = [(bulge * math.sin(math.pi * min(t / 0.3, 1.0)), 1000 * min(t, 0.3)) for t in ts]
+        assert _feed_series(det, _mouse_series(arc)) is None, bulge
     for mv in ([(500 * t, 500 * t) for t in ts], [(400 * t, 690 * t) for t in ts], [(800 * t, 30 * t) for t in ts]):
         det = AwaseDetector(SessionConfig(), rest_angle=-0.167)
         assert _feed_series(det, _mouse_series(mv)) is not None
