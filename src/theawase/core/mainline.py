@@ -93,8 +93,15 @@ class SinkingLine:
         """水中にある割合（水面の前後 1 mm でなめらかに切り替える）。"""
         return np.minimum(np.maximum(0.5 - y / 0.002, 0.0), 1.0)
 
-    def prepare(self, pa: np.ndarray, va: np.ndarray, pb: np.ndarray, vb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """刻みの始めの状態で区間の張力を求め、ウキ足と竿先に働く力を返す。積分用に結果を保持する。"""
+    def prepare(self, pa: np.ndarray, va: np.ndarray, pb: np.ndarray, vb: np.ndarray,
+                h: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """刻みの始めの状態で区間の張力を求め、ウキ足と竿先に働く力を返す。積分用に結果を保持する。
+
+        h（刻み）を与えると、ウキ側の端の区間の張力を、隣の質点を 1 刻みでウキと同じ速さにするのに要る力
+        （＋隣の区間の張力）で頭打ちにする。たるんだ糸が張った瞬間、硬い区間の伸びを陽的に力にすると、
+        糸の質点の運動量 m·v の (ω·h)² 倍の力積がウキに加わり、ウキが 1 刻みで弾かれて横にピクッと振れた
+        （数値の誤り。実際の糸が張るときの力積は、引き連れる糸の運動量の程度）。
+        """
         if self.broken:
             self.tension = self.tip_tension = 0.0
             self._cache = None
@@ -109,6 +116,10 @@ class SinkingLine:
         rate = np.einsum("ij,ij->i", V[1:] - V[:-1], u)
         T = np.where(ext > 0.0, self.k * ext + self.c_link * rate, 0.0)
         T = np.maximum(T, 0.0)
+        if h is not None and len(T) > 1 and T[0] > T[1]:
+            wet0 = float(self._wet(self.x[0:1, 1])[0]) if len(self.x) else 0.0
+            m0 = self.m_line + wet0 * self.ca * self.rho_w * self.area * self.l0
+            T[0] = min(T[0], T[1] + m0 * max(float(rate[0]), 0.0) / h)
         self.tension = float(T[0])
         self.tip_tension = float(T[-1])
         self.peak_tension = max(self.peak_tension, self.tension, self.tip_tension)
@@ -207,7 +218,7 @@ class StraightLine:
     def __getattr__(self, name):
         return getattr(self.t, name)
 
-    def prepare(self, pa, va, pb, vb):
+    def prepare(self, pa, va, pb, vb, h=None):
         self.force_a = self.t.force_on_a(pa, va, pb, vb)
         self.tip_tension = self.t.tension
         return self.force_a, -self.force_a

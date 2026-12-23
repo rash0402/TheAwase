@@ -59,3 +59,34 @@ def test_resume_does_not_jump():
     assert p.angle(250) == pytest.approx(a)
     assert p.yaw(900) == pytest.approx(yaw)
     assert p.angle(240) > a
+
+
+def test_hand_out_of_window_is_not_a_rest():
+    """速く下げて手が窓の下へ出ると、カーソルは下端で止まって見える。それを構え直しにせず、
+    手を元の高さへ戻しても竿は立たない（実機の報告「下へ速めに動かすと合わせになり、ハリが上へ走る」）。"""
+    p = PointerRod()
+    p.arm(300, 500)
+    _move(p, 500, 500, 3.0)  # 構えてしばらく待つ
+    _move(p, 500, 718, 0.05)
+    for _ in range(int(3.0 / DT)):  # 手は窓の外。カーソルは下端に張り付いたまま
+        p.track(DT, 300, 718, 0.0, pinned=True)
+    assert p.ref_y == 500
+    assert _move(p, 718, 500, 0.15) == 0.0
+
+
+def test_lowering_and_resting_then_returning_is_not_a_lift():
+    """構えてしばらく後（打ち返し直後でない）に、手を下げて少し止めてから戻しても竿は立たない。"""
+    p = PointerRod()
+    p.arm(300, 500)
+    _move(p, 500, 500, 3.0)
+    _move(p, 500, 600, 0.1)
+    _move(p, 600, 600, 1.0)
+    assert _move(p, 600, 500, 0.15) == 0.0
+
+
+def test_downward_motion_inside_band_is_reported():
+    """下への動きは遊びなしで負の角度として返す（竿は止まるが、判定が下げ始めを知るため）。上は遊びの外から。"""
+    p = PointerRod()
+    p.arm(300, 500)
+    assert p.angle(510) < 0.0
+    assert p.angle(490) == 0.0

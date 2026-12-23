@@ -279,3 +279,22 @@ def test_lowering_rod_does_not_drag_float_under():
         assert s.phase is Phase.FISHING
     assert snap.rod_tip[1] > tip0 - 0.01
     assert lowest > -0.002
+
+
+def test_diagonal_down_start_inside_band_is_not_lateral_awase():
+    """遊びの中で斜め下へ動かし始める（縦 10 px・横 40 px）と、以前は縦が 0 のまま横だけが出て横合わせになった。"""
+    from theawase.game.pointer import PointerRod
+
+    s = GameSession(seed=4)
+    p = PointerRod()
+    p.arm(400, 500)
+    r = s.rest_angle
+    for k in range(int(3.5 * 60)):
+        t = max(k / 60 - 2.5, 0.0)
+        if t < 0.1:
+            dx, dy = 400 * t, 100 * t
+        else:
+            dx, dy = 40 + 30 * (t - 0.1), 10 + 600 * min(t - 0.1, 0.3)
+        p.track(1 / 60, 400 + dx, 500 + dy, s.yaw)
+        s.update(1 / 60, r + p.angle(500 + dy), p.yaw(400 + dx))
+        assert s.phase is Phase.FISHING
