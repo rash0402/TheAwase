@@ -83,7 +83,7 @@ class FishParams:
     # 量と速さの実測はない。0 で向きを変えない
     turn_spread: float = P(0.7853981633974483, "rad", status="placeholder")
     turn_rate: float = P(1.0, "rad/s", status="placeholder")  # behavior.max_turn_rate（首振り制限）と同じ値
-    # 狙うエサの方へ水平に向きを変える速さ = track_gain × 向きの誤差（上限 turn_rate）
+    # 狙うエサの方へ水平に向きを変える速さ = track_gain × 向きの誤差 + エサと自分の動きの見越し（上限 turn_rate。§7.28）
     track_gain: float = P(4.0, "1/s", status="placeholder")
 
 
