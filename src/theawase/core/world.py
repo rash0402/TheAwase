@@ -443,6 +443,11 @@ class World:
             if hasattr(f.brain, "activity_override"):
                 f.brain.activity_override = None if activity is None else min(max(float(activity), 0.0), 1.0)
 
+    def set_intake_time(self, seconds: float | None) -> None:
+        """吸い込みの始まりから口を閉じ終わるまでの時間 [s] を外から与える（ゲーム画面の吸い込みバー）。None で params の値に戻す。"""
+        for f in self.fish:
+            f.suction.set_intake_time(seconds)
+
     def mood_out(self) -> FishMood:
         """この投の終わりの魚の状態（次の投へ持ち越す）。空振り等の回数だけ泳層が浮く。"""
         bp = self.params.behavior

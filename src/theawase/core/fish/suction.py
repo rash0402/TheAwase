@@ -62,6 +62,7 @@ class SuctionModel(Protocol):
 
     def strike(self, scale: float = 1.0, gape_scale: float | None = None) -> bool: ...
     def expel(self) -> bool: ...
+    def set_intake_time(self, seconds: float | None) -> None: ...
     def set_holding(self, holding: bool) -> None: ...
     def step(self, dt: float) -> None: ...
     def gape(self) -> float: ...
@@ -90,6 +91,8 @@ class MullerSuction:
         self._u_from = 0.0
         self.scale = 1.0  # 直近の吸い込みの強さ（1 = 本吸い込み、<1 = 小吸引）
         self.gape_scale = 1.0  # 直近の吸い込みの開口の増分の比
+        self._next_duration = sp.duration  # 次の吸い込みの T_s [s]
+        self._duration = sp.duration  # 今の吸い込みの T_s [s]（始まりで決め、途中では変えない）
 
     # -- 指令 -------------------------------------------------------------------
     def strike(self, scale: float = 1.0, gape_scale: float | None = None) -> bool:
@@ -100,6 +103,7 @@ class MullerSuction:
         if self.phase not in (SuctionPhase.REST,):
             return False
         self.phase, self.t = SuctionPhase.SUCTION, 0.0
+        self._duration = self._next_duration
         self.scale = min(max(scale, 0.0), 1.0)
         self.gape_scale = self.scale if gape_scale is None else min(max(gape_scale, 0.0), 1.0)
         return True
@@ -110,6 +114,19 @@ class MullerSuction:
         self.phase, self.t = SuctionPhase.EXPEL, 0.0
         self._g_from = self._g
         return True
+
+    def set_intake_time(self, seconds: float | None) -> None:
+        """吸い込みの始まりから口を閉じ終わるまでの時間（T_s + close_time）を変える。None でパラメータの値に戻す。
+
+        開口と流速の立ち上がりは変えず、ピークの後の続く長さだけが変わる。始まっている吸い込みには効かず、次の吸い込みから効く。
+        """
+        if seconds is None:
+            self._next_duration = self.sp.duration
+            return
+        duration = seconds - self.sp.close_time
+        if not duration > 0.0:
+            raise ValueError(f"吸い込みの時間は閉口の時間 {self.sp.close_time} s より長くしてください（{seconds!r}）")
+        self._next_duration = duration
 
     def set_holding(self, holding: bool) -> None:
         self._holding = holding
@@ -126,7 +143,7 @@ class MullerSuction:
             if self.t > t_u:  # ピークの後は flow_sustain 倍まで下がって続く
                 phi = sp.flow_sustain + (1.0 - sp.flow_sustain) * phi
             self._u = k * sp.U_max * phi
-            if self.t >= sp.duration:
+            if self.t >= self._duration:
                 self.phase, self.t = SuctionPhase.CLOSING, 0.0
                 self._g_from, self._u_from = self._g, self._u
         elif self.phase is SuctionPhase.CLOSING:
