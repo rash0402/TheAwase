@@ -41,6 +41,11 @@ class SessionConfig:
     # （0.5 ≈ tan 27°: 水平から 27° より上向き、真上から 63° までの斜め合わせ）。横振りの軌跡が弧を描いて上に膨らんでも合わせにしない
     min_lift_ratio: float = 0.5
     activity_step: float = 0.1  # 活性バーの 1 回の操作での変化量
+    # 吸い込みバーの範囲と 1 回の操作での変化量 [s]（吸い込みの始まりから口を閉じ終わるまで）。
+    # 初期値はここに持たず、物理パラメータの suction.duration + suction.close_time（既定 0.20 s）を使う
+    intake_time_min: float = 0.12
+    intake_time_max: float = 0.30
+    intake_time_step: float = 0.02
 
 
 class Phase(enum.Enum):
@@ -185,6 +190,12 @@ class GameSession:
         self.detector = AwaseDetector(self.cfg)
         self.mood = FishMood()  # 投をまたぐ魚の警戒・泳層の浮き（ウワズリ）
         self.activity = min(max(self.cfg.activity, 0.0), 1.0)  # 魚の活性（投をまたいで持ち越す）
+        sp = self.base_params.suction
+        self.intake_time = round(sp.duration + sp.close_time, 3)  # 吸い込みの時間 [s]（投をまたいで持ち越す）
+        # バーの範囲。物理パラメータの値が範囲の外なら、その値まで広げる（黙って丸めない）
+        self.intake_time_range = (min(self.cfg.intake_time_min, self.intake_time), max(self.cfg.intake_time_max, self.intake_time))
+        if self.intake_time_range[0] <= sp.close_time:
+            raise ValueError(f"session.intake_time_min は suction.close_time（{sp.close_time} s）より大きい値で書いてください（{self.cfg.intake_time_min!r}）")
         self._new_round()
 
     # ------------------------------------------------------------------
@@ -192,6 +203,7 @@ class GameSession:
         p = self.base_params.override({"sim": {"seed": self.seed + self.round_no}})
         self.world = World(p, mood=self.mood)
         self.world.set_activity(self.activity)
+        self.world.set_intake_time(self.intake_time)
         self.sim = Simulator(self.world)
         self.rest_angle = self.world.rod.hand_angle
         self.rest_yaw = self.world.rod.hand_yaw
@@ -213,6 +225,13 @@ class GameSession:
         self.activity = round(min(max(activity, 0.0), 1.0), 3)
         self.world.set_activity(self.activity)
         return self.activity
+
+    def set_intake_time(self, seconds: float) -> float:
+        """吸い込みの時間 [s] を変える。今の投の魚にも、次の吸い込みから効く。"""
+        lo, hi = self.intake_time_range
+        self.intake_time = round(min(max(seconds, lo), hi), 3)
+        self.world.set_intake_time(self.intake_time)
+        return self.intake_time
 
     def recast(self) -> None:
         """回収して打ち返す（毎回新しいエサを付けて新しい 1 投）。"""

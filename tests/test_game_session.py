@@ -134,7 +134,7 @@ def test_app_input_without_real_window(monkeypatch):
     from unittest.mock import MagicMock
 
     pg = MagicMock()
-    for i, k in enumerate("QUIT KEYDOWN WINDOWFOCUSLOST K_ESCAPE K_q K_TAB K_SPACE K_r K_p K_UP K_DOWN K_h K_o K_f".split()):
+    for i, k in enumerate("QUIT KEYDOWN WINDOWFOCUSLOST K_ESCAPE K_q K_TAB K_SPACE K_r K_p K_UP K_DOWN K_LEFT K_RIGHT K_h K_o K_f".split()):
         setattr(pg, k, 1000 + i)
     pos = [320, 680]
     pg.mouse.get_pos = lambda: tuple(pos)
@@ -158,6 +158,16 @@ def test_app_input_without_real_window(monkeypatch):
                 top = max(top, s.world.rod.hand_angle - s.rest_angle)
             return top
 
+        # ↑↓ は選んだバーを動かす。起動時は活性、→ で吸い込みの時間、← で活性に戻る
+        key(pg.K_UP)
+        assert (s.activity, s.intake_time) == (0.6, 0.2)
+        key(pg.K_RIGHT)
+        key(pg.K_DOWN)
+        assert (s.activity, s.intake_time) == (0.6, 0.18)
+        key(pg.K_UP)
+        key(pg.K_LEFT)
+        key(pg.K_DOWN)
+        assert (s.activity, s.intake_time) == (0.5, 0.2)
         frames(0.4)
         assert frames(0.15, 540) == pytest.approx(0.36, abs=0.01)
         assert s.phase is Phase.AWASE
@@ -264,6 +274,7 @@ def test_slow_frames_do_not_make_awase_stronger():
 @pytest.mark.parametrize("text, message", [
     ("inputs:\n  sensitivity: 300\n", "未知の節"), ("input:\n  sensitivity: 0\n", "sensitivity"),
     ("input:\n  show_overview: 'false'\n", "show_overview"), ("session:\n  activity: .nan\n", "activity"),
+    ("session:\n  intake_time_min: 0.4\n", "intake_time_min"),
 ])
 def test_bad_game_config_is_reported(tmp_path, text, message):
     from theawase.game.config import load_game_config
@@ -272,3 +283,24 @@ def test_bad_game_config_is_reported(tmp_path, text, message):
     f.write_text(text, encoding="utf-8")
     with pytest.raises(ValueError, match=message):
         load_game_config(f)
+
+
+def test_intake_time_bar_limits_and_carry_over():
+    """吸い込みバー: 初期値は物理パラメータ、範囲で止まり、投をまたいで残る。範囲外の物理値は丸めない。"""
+    from theawase.core.params import CoreParams
+
+    s = GameSession(seed=0)
+    sp = s.base_params.suction
+    assert s.intake_time == pytest.approx(sp.duration + sp.close_time) == pytest.approx(0.20)
+    assert s.set_intake_time(1.0) == s.cfg.intake_time_max
+    assert s.set_intake_time(0.0) == s.cfg.intake_time_min == 0.12
+    s.recast()
+    suction = s.world.fish[0].suction
+    suction.strike()
+    n = 0
+    while suction.busy:
+        suction.step(1e-3)
+        n += 1
+    assert n * 1e-3 == pytest.approx(0.12, abs=0.003)
+    slow = GameSession(CoreParams().override({"suction": {"duration": 0.37}}), seed=0)
+    assert slow.intake_time == slow.intake_time_range[1] == pytest.approx(0.40)
