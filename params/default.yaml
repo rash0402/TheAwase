@@ -45,10 +45,11 @@ suction:
   kappa: {value: 2.8, unit: '-', status: derived}
   xi_max: {value: 2.0, unit: '-', status: derived}
   angular_exponent: {value: 2.0, unit: '-', status: placeholder}
-  duration: {value: 0.12, unit: s, status: placeholder}
+  duration: {value: 0.17, unit: s, status: placeholder}
   cavity_length: {value: 0.03, unit: m, status: placeholder}
   cavity_radius: {value: 0.008, unit: m, status: placeholder}
   protrusion_max: {value: 0.006, unit: m, status: placeholder}
+  flow_sustain: {value: 0.7, unit: '-', status: placeholder}
   mouth_width: {value: null, unit: m, status: ext}
   close_time: {value: 0.03, unit: s, status: placeholder}
   window_start: {value: 1.5, unit: '-', status: ext}

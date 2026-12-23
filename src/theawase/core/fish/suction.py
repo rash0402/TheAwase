@@ -4,6 +4,7 @@
     Φ(τ; α) = [τ e^{1−τ}]^α   （τ ≥ 0、τ=1 で最大値 1）
     G(t) = G_0 + (G_max − G_0) Φ(t / t_g; α_g)
     U(t) = U_max Φ(t / t_u; α_u),   t_u = r_p t_g
+コイ科の流れはピークの後も続くので、t > t_u では Φ の代わりに s + (1 − s)Φ とする（s = flow_sustain、0 で元の形）。
 吸い込み時間 T_s の後は close_time かけて U→0、G→G_h（保持）または G_0（空振り）。
 吐出相: U(t') = −U_exp Φ(t'/T_e; 2)、口は G_max まで開く。
 
@@ -121,7 +122,10 @@ class MullerSuction:
             k = self.scale
             self._g = sp.gape_rest + self.gape_scale * (sp.gape_max - sp.gape_rest) * shape_phi(self.t / sp.t_peak_gape, sp.alpha_gape)
             t_u = sp.flow_peak_ratio * sp.t_peak_gape
-            self._u = k * sp.U_max * shape_phi(self.t / t_u, sp.alpha_flow)
+            phi = shape_phi(self.t / t_u, sp.alpha_flow)
+            if self.t > t_u:  # ピークの後は flow_sustain 倍まで下がって続く
+                phi = sp.flow_sustain + (1.0 - sp.flow_sustain) * phi
+            self._u = k * sp.U_max * phi
             if self.t >= sp.duration:
                 self.phase, self.t = SuctionPhase.CLOSING, 0.0
                 self._g_from, self._u_from = self._g, self._u

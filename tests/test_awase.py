@@ -111,7 +111,7 @@ def test_v5_float_signal_magnitudes():
         state = fish.state_name
         if state == "品定め" and k >= 500:
             sawari.append(w.float.exposure_length())
-        elif state == "保持":
+        elif fish.held is not None:  # 状態「保持」は口を閉じてから始まる。取り込みの瞬間のツンを含めるため、咥えた時から測る
             hold.append(w.float.exposure_length())
         elif hold:
             break  # 小吸引からそのまま食った場合は、その保持をアタリとして使う
@@ -122,8 +122,8 @@ def test_v5_float_signal_magnitudes():
     assert np.ptp(detrended) < 10.0
 
     if not hold:
-        assert run_until(sim, lambda w: w.fish[0].state_name == "保持", 10.0)
-        while fish.state_name == "保持":
+        assert run_until(sim, lambda w: w.fish[0].held is not None, 10.0)
+        while fish.held is not None:
             sim.advance(sim.dt)
             hold.append(w.float.exposure_length())
     marks = np.ptp(hold) / w.params.float.mark_spacing
