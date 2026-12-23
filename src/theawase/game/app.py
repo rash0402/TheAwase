@@ -266,7 +266,7 @@ class App:
         )
         for i, (name, u, value, note, col) in enumerate(bars):
             on = i == self.bar
-            r = pygame.Rect(70 + 58 * i, 124, 14, 120)
+            r = pygame.Rect(49 + 40 * i, 124, 14, 120)  # 竿の目盛りのすぐ右
             pygame.draw.rect(scr, (40, 50, 50), r)
             h = int(round(u * r.h))
             pygame.draw.rect(scr, col, pygame.Rect(r.left, r.bottom - h, r.w, h))
