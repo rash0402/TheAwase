@@ -43,6 +43,7 @@ class FishCommand:
     spit: bool = False
     shake: bool = False  # 首振りで口の中のエサ・ハリを外す（吐き出しが一定時間うまくいかないとき）
     strike_scale: float = 1.0  # 吸い込みの強さ（1 = 本吸い込み、<1 = バラケ粒子の小吸引）
+    track: bool = False  # 狙うエサの方へ水平にも向きを変える（魚の面を回す。寄り・品定め・吸い込みの間）
     swallow: bool = False  # 飲み込み（口内のエサとハリを口腔の奥へ運ぶ）
     strike_kind: str = "take"  # take（本吸い込み）/ nibble（バラケ粒子の小吸引）
 
@@ -62,6 +63,7 @@ class FishObservation:
     captured: bool  # 直近の吸い込みで捕捉したか
     hooked: bool
     home: np.ndarray
+    target_offset: float = 0.0  # 狙うエサの、魚の面からの横のずれ（≥ 0）[m]
     target_speed: float = 0.0  # 狙うエサの速さ [m/s]（誘いの検出に使う）
     groundbait: bool = False  # バラケの粒子系があるか
     nibble_particle: np.ndarray | None = None  # サワリで狙えるバラケ粒子の位置（品定め中、エサの近く）
@@ -260,6 +262,8 @@ class HeraBrain:
         """
         self.turn_limit = math.inf
         cmd = self._decide(obs, dt)
+        cmd.track = (self.state in (HeraState.APPROACH, HeraState.INSPECT, HeraState.STRIKE)
+                     and obs.target is not None and not obs.holding)
         if self.state is HeraState.FLEE or self.p.max_turn_rate <= 0.0:
             self.psi_cmd = cmd.psi_des
             return cmd
@@ -323,7 +327,7 @@ class HeraBrain:
             v_max = self._speed(p.approach_speed)
             if sp > v_max:
                 v *= v_max / sp
-            if float(np.hypot(*err)) < 0.01:
+            if float(np.hypot(*err)) < 0.01 and obs.target_offset < 0.01:
                 self._goto(HeraState.INSPECT, self._inspect_time())
             return FishCommand(v, face)
 
@@ -384,7 +388,7 @@ class HeraBrain:
             cmd = FishCommand(e_face * p.strike_speed + self._capped(lateral * 4.0, self._speed(p.approach_speed)), face)
             if not self.strike_started:
                 # 吸い込み範囲（口径の 1〜2 倍）まで寄ってから吸い込む
-                if dist <= p.strike_distance or self.timer > 1.0:
+                if math.hypot(dist, obs.target_offset) <= p.strike_distance or self.timer > 1.0:
                     cmd.strike, cmd.strike_scale = True, self.take_scale
                     self.strike_started = True
                     self.timer = 0.0

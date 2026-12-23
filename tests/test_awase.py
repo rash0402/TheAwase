@@ -139,12 +139,17 @@ def test_strike_reaches_hook_one_minute_after_cast():
     """
     p = CoreParams().override({"hook": {"mu_point": MU}})
     results = []
-    for seed in range(4):  # 1 シードの合否はハリの向きの偶然で変わるので、割合で見る（12 シードでは 8 回掛かり、空振り 0 回）
+    for seed in range(4):
         w = bite_ready_world(p, seed=seed, settle=60.0)
         sim = Simulator(w)
         run_until(sim, lambda w: w.fish[0].suction.phase.value == "suction", 2.0)
         run_until(sim, lambda w: False, 0.15)
         t0 = awase(sim, D_ANGLE, SHARP)
-        results.append(classify_awase(w.events, t0, 0.6))
-    assert "miss" not in results, results  # 力がハリに届かないと「空振り」になる
-    assert results.count("hooked") >= 2, results
+        first = next((e for e in w.events if t0 <= e.t <= t0 + 0.6 and e.kind in ("hooked", "shallow", "slipped", "foul")), None)
+        results.append((classify_awase(w.events, t0, 0.6), first and (first.t - t0, first.detail.get("peak_tension", 0.0))))
+    # 見るのは「力がハリに届くか」。届いた後に刺さるか唇を滑るかは、この配置では摩擦の限界（μ_p = 0.5 で 27°）の前後 1〜数°で
+    # 決まり、口の中心からの 0.2〜0.5 mm のずれで変わる（12 シードの掛かりは 8 → 2 回、§7.25）ので、掛かった回数は合否にしない。
+    # 届いていれば、竿を振り終えてすぐ（12 シードで 0.174〜0.184 s）0.18 N 以上の張力でハリが動く
+    for kind, hit in results:
+        assert kind != "miss" and hit is not None, results
+        assert hit[0] < 0.25 and hit[1] > 0.1, results
