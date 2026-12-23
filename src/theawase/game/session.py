@@ -257,11 +257,16 @@ class GameSession:
         """
         raw_angle = angle
         angle = self.clamp_angle(angle)
-        yaw = min(max(yaw, -self.cfg.yaw_limit), self.cfg.yaw_limit)
-        if raw_angle < self.angle_limits[0] - self.cfg.sweep_rest_tolerance:
-            # 竿掛けより下へ押し下げている手の左右のずれでは竿を振らない（竿は竿掛けに載ったまま）。
-            # 振ると横合わせと同じく道糸がウキを横へ引き、合わせに数えないのに仕掛けだけ引かれる
-            yaw = self.yaw
+        # 手が振ろうとした左右の量（判定に渡す。手首の弧で上に膨らむ横振りを合わせと取らないため）
+        hand_yaw = min(max(yaw, -self.cfg.yaw_limit), self.cfg.yaw_limit)
+        # 竿は竿掛けから立てた分だけ左右へ傾けられる（|yaw| ≤ 立てた量 / min_lift_ratio）。
+        # 横の振りは合わせの向きを決めるだけで、竿を立てずに竿先を横へ動かすことはない。
+        # 竿を立てずに手を横へ（下げながら・下げた位置で）動かしても竿は竿掛けに載ったままで、仕掛けは引かれない
+        # （以前は真横の振りで竿先が大きく横へ動き、合わせに数えなくても道糸がウキを約 40 cm 沈めていた）
+        yaw_cap = self.cfg.yaw_limit
+        if self.cfg.min_lift_ratio > 0.0:
+            yaw_cap = min(yaw_cap, max(angle - self.angle_limits[0], 0.0) / self.cfg.min_lift_ratio)
+        yaw = min(max(hand_yaw, -yaw_cap), yaw_cap)
         self.yaw = yaw
         if self.landed:
             # 口掛かりの後は取り込みの演出だけ（ファイトはない）。物理は掛かった瞬間で止め、表示の時計だけ進める
@@ -288,7 +293,9 @@ class GameSession:
         if self.phase is Phase.FISHING:
             # 竿は竿掛けの高さで止まるが、判定には下げようとした手の動きを渡す（下げる手に混じる横ずれを数えないため）
             a_feed = raw_angle if raw_angle < self.angle_limits[0] else w.rod.hand_angle
-            t0 = self.detector.feed(w.t, a_feed, w.rod.hand_yaw - self.rest_yaw)
+            # 左右も、竿が実際に傾いた量ではなく手が振ろうとした量を渡す（竿は立てた分しか傾かないので、
+            # 竿の量では「横の振りに比べて立てた量が十分か」を見分けられない）
+            t0 = self.detector.feed(w.t, a_feed, hand_yaw)
             early = self._result_without_awase()
             if early is not None:
                 self._finish(early)
