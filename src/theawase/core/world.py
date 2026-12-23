@@ -766,8 +766,15 @@ class World:
         for f in self.fish:
             if commands[f.name].track:
                 target = self._choose_target(f)
-                err = 0.0 if target is None else f.plane.heading_error(f.body.pos, target.pos)
-                rate = min(max(p.fish.track_gain * err, -p.fish.turn_rate), p.fish.turn_rate)
+                err = lead = 0.0
+                if target is not None:
+                    err = f.plane.heading_error(f.body.pos, target.pos)
+                    if not f.suction.busy:
+                        # エサと自分の動きを見越して向く（比例だけだと、流れるエサに 速さ/ゲイン だけ遅れ続ける）。
+                        # 吸い込み中のエサの動きは自分の流れによるものなので、見越さない
+                        ahead = f.plane.heading_error(f.body.pos + f.body.vel * h, target.pos + target.vel * h)
+                        lead = math.remainder(ahead - err, 2.0 * math.pi) / h
+                rate = min(max(p.fish.track_gain * err + lead, -p.fish.turn_rate), p.fish.turn_rate)
                 f.plane.turn(f.plane.yaw + rate * h, float(f.body.pos[0]), rate)
                 continue
             tgt = getattr(f, "yaw_target", None)

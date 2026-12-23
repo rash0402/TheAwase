@@ -105,3 +105,29 @@ def test_closing_lips_push_shallow_bait_gradually(depth0):
     assert step < 0.6e-3  # 1 ms あたり
     assert f.suction.gape() == pytest.approx(p.hold.gape_hold, rel=0.05)
     assert depth >= 0.5 * size - 1e-6  # 保持の開きではエサ全体が口裂の内側
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("seed", [1, 7])
+def test_fish_turns_ahead_of_drifting_bait(seed):
+    """吐いたエサは横へ 1 cm/s ほどで流れる。動きを見越して向くので、二度目も口の中心で吸える（以前は約 7 mm 遅れて唇に当たった）。"""
+    p = CoreParams().override({
+        "behavior": {"regrasp_prob": 1.0, "hunger": 1.0, "inspect_time_mean": 0.2, "swallow_rate": 0.0,
+                     "hold_motion_prior": (1.0, 0.0, 0.0, 0.0), "kizami_prob": 0.0},
+        "hold": {"T_hold_median": 0.2, "T_hold_logsigma": 0.01},
+    })
+    w = bite_ready_world(p, seed=seed)
+    f, bait = w.fish[0], w.baits[1]
+    t_end = w.t + 6.0
+    spat = False
+    while w.t < t_end:
+        w.step()
+        spat = spat or any(e.kind == "expelled" for e in w.events)
+        if spat and f.suction.phase.value == "suction" and f.held is None:
+            break
+    assert f.suction.phase.value == "suction"
+    assert abs(f.plane.offset(bait.pos)) < 1.5e-3
+    while f.suction.busy and f.held is None:
+        w.step()
+    assert not any(e.kind == "lip_block" for e in w.events)
+    assert f.held is bait
