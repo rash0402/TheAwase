@@ -34,6 +34,22 @@ from theawase.game.config import load_game_config
 from theawase.game.pointer import PointerRod
 from theawase.game.session import GameSession, Phase, SessionConfig
 
+
+def build_label() -> str:
+    """動いているコードの版（ブランチ・コミット）。別のブランチで遊んでいた取り違えを防ぐため画面と起動時に出す。"""
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    try:
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, timeout=2).stdout.strip()
+        commit, branch = git("rev-parse", "--short", "HEAD"), git("rev-parse", "--abbrev-ref", "HEAD")
+        dirty = "+変更あり" if git("status", "--porcelain", "--untracked-files=no") else ""
+        return f"{branch} {commit}{dirty}" if commit else "版不明"
+    except Exception:
+        return "版不明"
+
 WINDOW = (1280, 720)
 OVERVIEW_H = 170
 RESULT_COLOR = {
@@ -100,6 +116,7 @@ class App:
         self._round_seen = session.round_no
         self.fps = 0.0
         self.rt_ratio = 1.0
+        self.build = build_label()
         # 起動直後はマウスの位置が分からないので、竿を既定角まで下ろすまで入力を使わない
         self._try_arm()
 
@@ -300,6 +317,7 @@ class App:
                 y += 17
         slow = " 処理落ち" if (self.rt_ratio < 0.9 or 0.0 < self.fps < 40.0) and not self.paused else ""
         text(scr, f"{self.fps:.0f} fps  実時間比 {self.rt_ratio:.2f}{slow}", (fv.right - 40, 12), 12, SUBTEXT, anchor="topright")
+        text(scr, self.build, (fv.right - 40, 28), 11, SUBTEXT, anchor="topright")
 
     # ------------------------------------------------------------------
     def run(self, max_frames: int | None = None, screenshot: str | None = None, demo: DemoBot | None = None,
@@ -362,6 +380,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.activity is not None:
         scfg.activity = a.activity
     session = GameSession(params, scfg, seed=seed)
+    print(f"TheAwase {build_label()}  seed={seed}")
     app = App(session, show_underwater=not a.hide_underwater,
               sensitivity=a.sensitivity if a.sensitivity is not None else inp.sensitivity,
               rest_band=a.rest_band if a.rest_band is not None else inp.rest_band,
