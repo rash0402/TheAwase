@@ -8,6 +8,7 @@ import pytest
 from theawase.core.hooking import mouth_facing, mouth_frame
 from theawase.core.params import CoreParams
 from theawase.core.plane import FishPlane
+from theawase.core.scenarios import bite_ready_world
 from theawase.core.tackle import BaitState
 from theawase.core.world import World
 
@@ -80,3 +81,27 @@ def test_fish_body_never_jumps(seed):
         c0 = c1
     assert any(e.kind == "capture" for e in w.events)
     assert largest < 5e-4
+
+
+@pytest.mark.parametrize("depth0", [0.0005, 0.002])
+def test_closing_lips_push_shallow_bait_gradually(depth0):
+    """口が閉じるとき、浅く入ったエサは唇に少しずつ押し込まれる（以前は 1 刻みで半径 4 mm まで動き、ハリスが張ってハリが抜けた）。"""
+    p = CoreParams()
+    w = bite_ready_world(p, seed=0, settle=1.0)
+    f = w.fish[0]
+    while f.held is None and w.t < 5.0:
+        w.step()
+    size, gape = f.held.size, f.suction.gape()
+    while not (f.suction.gape() < gape and f.suction.gape() < 1.06 * size):  # 閉じ始めて、エサの径より少し広いところまで待つ
+        gape = f.suction.gape()
+        w.step()
+    f.mouth_state.depth = depth = depth0
+    f.mouth_state.depth_rate = 0.0
+    step = 0.0
+    for _ in range(120):
+        w.step()
+        assert f.mouth_state is not None, w.events[-1]
+        step, depth = max(step, abs(f.mouth_state.depth - depth)), f.mouth_state.depth
+    assert step < 0.6e-3  # 1 ms あたり
+    assert f.suction.gape() == pytest.approx(p.hold.gape_hold, rel=0.05)
+    assert depth >= 0.5 * size - 1e-6  # 保持の開きではエサ全体が口裂の内側

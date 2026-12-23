@@ -386,8 +386,13 @@ class GeometricPunctureMouth:
         if mc.in_throat:
             pass  # 喉の奥にあるエサは口唇まで来ない
         elif b.size > g:
-            if mc.depth < 0.5 * b.size:
-                mc.depth, mc.depth_rate = 0.5 * b.size, max(mc.depth_rate, 0.0)
+            # 閉じる唇がエサを押し込む深さ。開きがエサの径まで狭まったときは 0、保持の開き G_h で半径（全体が口裂の内側）になる。
+            # いきなり半径まで押し込むと、浅く入ったエサが 1 刻みで約 4 mm 動き、ハリスが張ってハリが抜ける
+            g_h = p.hold.gape_hold
+            x = min(max((g - g_h) / (b.size - g_h), 0.0), 1.0) if b.size > g_h else 0.0
+            front = 0.5 * b.size * math.sqrt(1.0 - x * x)
+            if mc.depth < front:
+                mc.depth, mc.depth_rate = front, max(mc.depth_rate, 0.0)
                 mc.clamped_front = True
         elif mc.depth < 0.0:
             outcome = MouthOutcome.EXPELLED
