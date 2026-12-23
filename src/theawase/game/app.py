@@ -4,6 +4,8 @@
     マウスの上下      竿を立てる／寝かせる（画面の上へ動かすほど竿が立つ）
     マウスの左右      竿を左右に振る（右へ動かすと釣り人から見て右へ）
     素早く上へ        アワセ（斜め上・横へ素早く動かしても合わせになる。下げる・戻すだけではならない）
+    ← →              動かすバーを選ぶ（活性・吸込）
+    ↑ ↓              選んだバーを上げる／下げる
     Tab              水中ビューの表示／非表示（隠すとウキだけで勝負する「本番」）
     Space / R        回収して打ち返し（毎回新しいエサが付く）
     P                一時停止
@@ -62,7 +64,8 @@ HELP_LINES = [
     "マウス左右: 竿を左右に振る",
     "素早く上げるとアワセ（斜め上・横も可）",
     "トップの動き（ナジミ・サワリ・アタリ）を読む",
-    "↑↓: 魚の活性　Space: 回収→打ち返し",
+    "←→: 活性・吸込のバーを選ぶ　↑↓: 上げ下げ",
+    "Space: 回収→打ち返し",
     "Tab: 水中ビュー　O: 全体図　P: 一時停止",
     "F: 全画面　H: 説明　Esc: 終了",
 ]
@@ -101,6 +104,7 @@ class App:
         self.show_underwater = show_underwater
         self.pointer = PointerRod(sensitivity, rest_band, yaw_sensitivity, yaw_band)
         self.show_help = True
+        self.bar = 0  # ↑↓ で動かすバー（0 = 活性, 1 = 吸込）
         self.paused = False
         self.pause_on_focus_loss = True
         flags = pygame.SCALED | pygame.RESIZABLE
@@ -184,8 +188,13 @@ class App:
             elif k == pygame.K_p:
                 self.set_paused(not self.paused)
             elif k in (pygame.K_UP, pygame.K_DOWN):
-                step = self.session.cfg.activity_step
-                self.session.set_activity(self.session.activity + (step if k == pygame.K_UP else -step))
+                s, sign = self.session, 1 if k == pygame.K_UP else -1
+                if self.bar == 0:
+                    s.set_activity(s.activity + sign * s.cfg.activity_step)
+                else:
+                    s.set_intake_time(s.intake_time + sign * s.cfg.intake_time_step)
+            elif k in (pygame.K_LEFT, pygame.K_RIGHT):
+                self.bar = 0 if k == pygame.K_LEFT else 1
             elif k == pygame.K_h:
                 self.show_help = not self.show_help
             elif k == pygame.K_o:
@@ -245,19 +254,31 @@ class App:
             # 全体図を出さないときは、竿の左右の向きを竿の目盛りの下に出す
             text(scr, f"竿の向き {yaw_text(s.snapshot.rod_yaw)}", (12, r.bottom + 10), 13, SUBTEXT, anchor="topleft")
 
-    def _draw_activity(self, scr) -> None:
-        """魚の活性バー（↑↓ で変える）。"""
-        a = self.session.activity
-        x, y, w, h = 12, 88, 110, 9
-        text(scr, "活性", (x, y + h // 2), 13, SUBTEXT, anchor="midleft")
-        r = pygame.Rect(x + 34, y, w, h)
-        pygame.draw.rect(scr, (40, 50, 50), r)
-        fill = pygame.Rect(r.left, r.top, int(round(a * r.w)), r.h)
-        col = (int(120 + 110 * a), int(170 - 40 * a), int(200 - 140 * a))
-        pygame.draw.rect(scr, col, fill)
-        pygame.draw.rect(scr, (110, 125, 125), r, 1)
-        label = "低い" if a < 0.34 else ("高い" if a > 0.66 else "ふつう")
-        text(scr, f"{a:.1f} {label}", (r.right + 8, y + h // 2), 12, SUBTEXT, anchor="midleft")
+    def _draw_bars(self, scr) -> None:
+        """魚の活性と吸い込み時間の縦バー（←→ で選び、↑↓ で上げ下げ）。選んでいるほうを明るい枠と三角で示す。"""
+        s = self.session
+        a = s.activity
+        lo, hi = s.intake_time_range
+        level = "低い" if a < 0.34 else ("高い" if a > 0.66 else "ふつう")
+        bars = (
+            ("活性", a, f"{a:.1f}", level, (int(120 + 110 * a), int(170 - 40 * a), int(200 - 140 * a))),
+            ("吸込", (s.intake_time - lo) / (hi - lo), f"{s.intake_time:.2f}", "秒", (120, 185, 215)),
+        )
+        for i, (name, u, value, note, col) in enumerate(bars):
+            on = i == self.bar
+            r = pygame.Rect(70 + 58 * i, 124, 14, 120)
+            pygame.draw.rect(scr, (40, 50, 50), r)
+            h = int(round(u * r.h))
+            pygame.draw.rect(scr, col, pygame.Rect(r.left, r.bottom - h, r.w, h))
+            pygame.draw.rect(scr, (240, 215, 150) if on else (110, 125, 125), r, 2 if on else 1)
+            c = TEXT if on else SUBTEXT
+            text(scr, name, (r.centerx, r.top - 10), 13, c, anchor="midbottom")
+            text(scr, value, (r.centerx, r.bottom + 10), 13, c, anchor="midtop")
+            text(scr, note, (r.centerx, r.bottom + 27), 12, SUBTEXT, anchor="midtop")
+            if on:  # 上下に動くことを示す三角
+                x = r.centerx
+                pygame.draw.polygon(scr, (240, 215, 150), [(x - 5, r.top - 3), (x + 5, r.top - 3), (x, r.top - 8)])
+                pygame.draw.polygon(scr, (240, 215, 150), [(x - 5, r.bottom + 3), (x + 5, r.bottom + 3), (x, r.bottom + 8)])
 
     def _draw_status(self, scr) -> None:
         """結果やお知らせは控えめに出し、ウキには重ねない。全体図があればその右上、なければウキの画面の右上。"""
@@ -301,7 +322,7 @@ class App:
         if miss_line:
             text(scr, miss_line, (12, 62), 13, SUBTEXT)
         self._draw_rod_meter(scr)
-        self._draw_activity(scr)
+        self._draw_bars(scr)
         self._draw_status(scr)
 
         if not self.armed:

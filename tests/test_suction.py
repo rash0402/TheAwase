@@ -97,6 +97,49 @@ def test_intake_duration_and_sustained_flow(params):
     assert max(-np.diff(late)) < 0.01 * sp.U_max  # ピークのところで跳ばない
 
 
+@pytest.mark.parametrize("total", [0.12, 0.20, 0.30])
+def test_intake_time_changes_only_the_length(params, total):
+    """吸い込みの時間を変えても、立ち上がり（開口・流速のピーク）は同じで、流れも口も跳ばず、長いほど水を多く吸う。"""
+    def run(seconds):
+        s, dt = _suction(params), 1e-4
+        s.set_intake_time(seconds)
+        s.strike()
+        log = []
+        while s.busy:
+            s.step(dt)
+            log.append((s.flow_speed(), s.gape(), s.flow_rate() * dt))
+        return np.array(log)
+
+    ref, log = run(None), run(total)
+    assert len(log) * 1e-4 == pytest.approx(total, abs=5e-4)
+    n = int((min(total, 0.20) - params.suction.close_time) / 1e-4) - 1
+    assert np.array_equal(log[:n], ref[:n])
+    assert log[:, 0].max() == pytest.approx(params.suction.U_max, rel=1e-3)  # 最短でも流速のピークに届く
+    assert np.abs(np.diff(log[:, 0])).max() < 0.01 * params.suction.U_max
+    assert np.abs(np.diff(log[:, 1])).max() < 1e-4
+    assert np.sign(log[:, 2].sum() - ref[:, 2].sum()) == np.sign(round(total - 0.20, 6))
+
+
+def test_intake_time_applies_from_next_strike(params):
+    """吸い込みの途中で時間を変えても、その吸い込みは始まったときの長さで終わる。"""
+    s = _suction(params)
+
+    def length(change_at=None):
+        s.strike()
+        n = 0
+        while s.busy:
+            if n == change_at:
+                s.set_intake_time(0.12)
+            s.step(1e-3)
+            n += 1
+        return n * 1e-3
+
+    assert length(change_at=100) == pytest.approx(0.20, abs=0.003)
+    assert length() == pytest.approx(0.12, abs=0.003)
+    with pytest.raises(ValueError):
+        s.set_intake_time(params.suction.close_time)
+
+
 def _grad(s, pt, mouth, e1, eps=5e-4):
     ex, ey = np.array([eps, 0.0]), np.array([0.0, eps])
     dx = (s.flow_at(pt + ex, mouth, e1) - s.flow_at(pt - ex, mouth, e1)) / (2 * eps)
