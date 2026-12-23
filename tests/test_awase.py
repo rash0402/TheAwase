@@ -153,3 +153,20 @@ def test_strike_reaches_hook_one_minute_after_cast():
     for kind, hit in results:
         assert kind != "miss" and hit is not None, results
         assert hit[0] < 0.25 and hit[1] > 0.1, results
+
+
+@pytest.mark.slow
+def test_guard_ignores_legitimate_fast_strike():
+    """とても速い合わせで仕掛けが水から飛び出しても、糸の張力で出せる加速度なのでガードは働かない（以前は数十回作動した）。
+
+    発散のような、糸の切断荷重でも出せない加速度では今も働く。
+    """
+    w = bite_ready_world(CoreParams(), seed=0, settle=1.0)
+    sim = Simulator(w)
+    awase(sim, 0.9, 0.12, hold_after=0.4)
+    assert max(b.pos[1] for b in w.baits + [w.sinker]) > 0.0  # 水面の上まで飛び出している
+    assert w.guard_trips == 0
+    limit = w._body_limit(w.sinker, w.lower_line.breaking_load)
+    out = w._guard(np.array([10.0 * limit, 0.0, 0.0]), limit)
+    assert w.guard_trips == 1 and np.linalg.norm(out) == pytest.approx(limit)
+    assert np.all(w._guard(np.array([np.nan, 0.0, 0.0]), limit) == 0.0) and w.guard_trips == 2

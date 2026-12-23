@@ -698,6 +698,16 @@ class World:
             return None
         return min(cands, key=lambda b: _norm(b.pos - mouth))
 
+    def _body_limit(self, body, pull: float) -> float:
+        """質点（オモリ・エサ・ハリ）の加速度の上限 [m/s²]。
+
+        つながった糸の切断荷重の和 pull と、いま受けている水の抗力で出せる加速度までは正当な動き（速い合わせで水から
+        飛び出すバラケは 0.1 g しかなく、4 N の張力で 40000 m/s² になる）。ガードはそれを超えたときだけ働かせる。
+        """
+        drag = body.last_forces.get("drag")
+        f_max = pull + (_norm(drag) if drag is not None else 0.0)
+        return max(self.params.sim.max_acceleration, f_max / body.effective_mass())
+
     def _guard(self, v, limit):
         if isinstance(v, np.ndarray):
             out, tripped = _clamp(v, limit)
@@ -921,7 +931,8 @@ class World:
         fl.integrate(self._guard(acc_f, lim_fa), self._guard(alpha_f, lim_fal), h)
 
         acc_s = self.sinker.acceleration(f_sinker, u_sinker, h)
-        self.sinker.integrate(self._guard(acc_s, lim_a), h)
+        pull_s = self.lower_line.breaking_load + sum(t.breaking_load for t in self.harisu.values() if not t.broken)
+        self.sinker.integrate(self._guard(acc_s, self._body_limit(self.sinker, pull_s)), h)
 
         for b in self.baits:
             if b.state in (BaitState.FREE, BaitState.DETACHED):
@@ -934,12 +945,7 @@ class World:
                 damp = self._line_damp.get(b.name) if not tether.broken and b.state is BaitState.FREE else None
                 k_line = tether.stiffness if damp is not None and not b.has_bait and tether.tension > 0.0 else 0.0
                 acc_b = b.acceleration(f_bait[b.name], u, h, grad, damp, k_line)
-                # エサの落ちた軽いハリ（約 0.03 g）は張ったハリスで正当に 5000 m/s² を超えて弾かれる。
-                # ハリスの切断荷重で決まる上限までは発散ではないので、ガードはそれを超えたときだけ働かせる
-                lim_b = lim_a
-                if not b.has_bait:
-                    lim_b = max(lim_a, self.harisu[b.name].breaking_load / b.effective_mass())
-                b.integrate(self._guard(acc_b, lim_b), h)
+                b.integrate(self._guard(acc_b, self._body_limit(b, 0.0 if tether.broken else tether.breaking_load)), h)
 
         for f in self.fish:
             cmd = commands[f.name]
