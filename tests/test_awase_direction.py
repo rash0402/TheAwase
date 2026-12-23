@@ -117,9 +117,14 @@ def test_detector_ignores_returning_from_lateral_swing():
         assert _feed_series(det, series) is None
 
 
-def test_detector_finds_lateral_and_oblique_sets():
-    """左右に振り出す（横合わせ）・立てながら振る（斜め合わせ）はアワセで、動かし始めの時刻を返す。"""
-    for dy, da in ((0.04, 0.0), (-0.04, 0.0), (0.028, 0.028), (-0.02, 0.035)):
+def test_detector_finds_oblique_sets_but_not_pure_lateral():
+    """立てながら振る（斜め合わせ）はアワセで、動かし始めの時刻を返す。立てずに横へ振るだけ・ほぼ真横（水平から 20° 未満の
+    上向き）はアワセにしない（実機の報告「横方向の動きがアワセになる」）。"""
+    for dy, da in ((0.04, 0.0), (-0.04, 0.0), (0.04, 0.008), (-0.05, 0.01)):
+        det = AwaseDetector(SessionConfig())
+        series = [(-0.17, 0.0)] * 10 + [(-0.17 + da * k, dy * k) for k in range(1, 20)]
+        assert _feed_series(det, series) is None, (dy, da)
+    for dy, da in ((0.028, 0.028), (-0.02, 0.035), (0.03, 0.017)):
         det = AwaseDetector(SessionConfig())
         series = [(-0.17, 0.0)] * 10 + [(-0.17 + da * k, dy * k) for k in range(1, 20)]
         t0 = _feed_series(det, series)
@@ -256,8 +261,10 @@ def test_lowering_with_sideways_hand_drift_is_not_awase():
     for name, mv in cases.items():
         det = AwaseDetector(SessionConfig(), rest_angle=-0.167)
         assert _feed_series(det, _mouse_series(mv)) is None, name
-    # 構えの高さで横へ振る・斜め上・上は合わせ
-    for mv in ([(0, 800 * t) for t in ts], [(500 * t, 500 * t) for t in ts], [(800 * t, 30 * t) for t in ts]):
+    # 構えの高さで横へ振るだけは合わせにしない。斜め上・上は合わせ
+    det = AwaseDetector(SessionConfig(), rest_angle=-0.167)
+    assert _feed_series(det, _mouse_series([(0, 800 * t) for t in ts])) is None
+    for mv in ([(500 * t, 500 * t) for t in ts], [(400 * t, 690 * t) for t in ts], [(800 * t, 30 * t) for t in ts]):
         det = AwaseDetector(SessionConfig(), rest_angle=-0.167)
         assert _feed_series(det, _mouse_series(mv)) is not None
 
