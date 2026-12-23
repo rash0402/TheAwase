@@ -8,7 +8,7 @@
 v0.2.0 で旧 Pygame 版を破棄し、描画から分離した**物理コア**（`src/theawase/core/`）をゼロから作り直した。
 ゲーム画面は `src/theawase/game/`（pygame-ce）。コアの `Snapshot` を読んで描画し、竿の仰角と左右の振り（マウス上下・左右、`App.rod_input`）を入力として渡す。
 魚の絵は `assets/fish/` の切り抜き画像（`game/fishart.py` の `PhotoHeraArtist`、作り直しは `tools/cut_fish_sprites.py`）。
-マウス → 竿角の対応（構えの基準の決め直し、一時停止）は `game/pointer.py`（描画非依存）。
+マウス → 竿角の対応（構え: 手が止まったところを基準にし、構えた後は置き直さない。一時停止）は `game/pointer.py`（描画非依存）。
 ゲーム側に正解タイミングの窓やゲージは持たない（結果は `classify_awase` で物理イベントから決める）。
 
 - フッキング成否は物理量だけで決める（魚の内部タイマーや判定時間窓を書き込まない）。

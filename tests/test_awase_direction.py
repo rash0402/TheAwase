@@ -310,3 +310,61 @@ def test_diagonal_down_start_inside_band_is_not_lateral_awase():
         p.track(1 / 60, 400 + dx, 500 + dy, s.yaw)
         s.update(1 / 60, r + p.angle(500 + dy), p.yaw(400 + dx))
         assert s.phase is Phase.FISHING
+
+
+def _hand_path(*pts):
+    """(時刻 s, 右 px, 下 px) の折れ線を、なめらかに加減速する手の動きにする。"""
+    def f(t):
+        for (t0, x0, y0), (t1, x1, y1) in zip(pts, pts[1:]):
+            if t <= t1:
+                a = min(max((t - t0) / (t1 - t0), 0.0), 1.0) if t1 > t0 else 1.0
+                a = 0.5 - 0.5 * math.cos(math.pi * a)
+                return x0 + a * (x1 - x0), y0 + a * (y1 - y0)
+        return pts[-1][1], pts[-1][2]
+    return f
+
+
+@pytest.mark.slow
+def test_hand_trajectories_down_sideways_and_up_together():
+    """下・横・斜め上の実際の手の動きに近い軌跡をまとめて流す（片方を直してもう片方が壊れないように）。
+
+    下げる系（下げて止めて戻すを含む）は合わせにならず竿も立たない。横だけ（弧を含む）は合わせにならない。
+    上・斜め 30〜60° は合わせになる。マウス → 竿角は PointerRod、窓の下端は張り付きとして扱う（app と同じ）。
+    """
+    from theawase.game.pointer import PointerRod
+
+    def run(path, seconds):
+        s, p = GameSession(seed=4), PointerRod()
+        x0, y0, r = 500.0, 560.0, s.rest_angle
+        p.arm(x0, y0)
+        tip0, lift = s.snapshot.rod_tip[1], 0.0
+        for k in range(int(seconds * 60)):
+            dx, dy = path(k / 60)
+            mx, my = x0 + dx, min(y0 + dy, 719.0)
+            p.track(1 / 60, mx, my, s.yaw, my >= 718)
+            snap = s.update(1 / 60, r + p.angle(my), p.yaw(mx))
+            lift = max(lift, snap.rod_tip[1] - tip0)
+            if s.phase is not Phase.FISHING:
+                return True, lift
+        return False, lift
+
+    down = {
+        "下 速く": _hand_path((0, 0, 0), (0.12, 0, 150)),
+        "下 窓の外まで": _hand_path((0, 0, 0), (0.1, 0, 300)),
+        "下→すぐ戻す": _hand_path((0, 0, 0), (0.15, 0, 120), (0.45, 0, 0)),
+        "下→3 s 止め→戻す": _hand_path((0, 0, 0), (0.15, 0, 120), (3.15, 0, 120), (3.4, 0, 0)),
+        "右下 速く→戻す": _hand_path((0, 0, 0), (0.12, 90, 120), (0.5, 0, 0)),
+        "下 弧": lambda t: (60 * math.sin(math.pi * min(t / 0.3, 1)), 150 * min(t / 0.3, 1)),
+    }
+    for name, path in down.items():
+        hit, lift = run(path, 4.0)
+        assert not hit and lift < 0.002, name
+    side = {
+        "真横 速く": _hand_path((0, 0, 0), (0.15, 250, 0)),
+        "横 弧 40 px": lambda t: (300 * min(t / 0.3, 1), -40 * math.sin(math.pi * min(t / 0.3, 1))),
+    }
+    for name, path in side.items():
+        assert not run(path, 1.5)[0], name
+    for deg in (0, 30, 60):
+        a = math.radians(deg)
+        assert run(_hand_path((0, 0, 0), (0.15, 150 * math.sin(a), -150 * math.cos(a))), 1.0)[0], deg
