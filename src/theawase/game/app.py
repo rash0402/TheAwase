@@ -131,10 +131,12 @@ class App:
     ARM_ZONE = 0.5  # マウスが画面の高さのこの割合より下にあれば構えられる
 
     def _try_arm(self) -> bool:
-        """マウスが画面の下半分にあれば、その高さを既定の竿角として構える（竿が跳ねないように）。"""
+        """マウスが画面の下半分にあれば構えを頼む。手が止まったところを既定の竿角として構える（竿が跳ねないように）。"""
         mx, my = pygame.mouse.get_pos()
         if my >= WINDOW[1] * self.ARM_ZONE:
-            self.pointer.arm(mx, my)
+            self.pointer.request_arm()
+        elif self.pointer.pending:
+            self.pointer.disarm()  # 下半分から出たら待ち直し
         return self.armed
 
     @property
@@ -145,12 +147,16 @@ class App:
         """入力元 → (竿の仰角, 左右の振り)。別の入力元（姿勢センサーなど）はここを差し替える。"""
         if self.paused:
             return self.session.world.rod.hand_angle, self.session.yaw
-        if not self.armed and not self._try_arm():
-            return self.session.rest_angle, 0.0
         mx, my = pygame.mouse.get_pos()
         w, h = WINDOW  # マウスの座標は論理画面（全画面でも同じ）
         pinned = not pygame.mouse.get_focused() or my >= h - 2 or my <= 1 or mx <= 1 or mx >= w - 2
-        self.pointer.track(dt, mx, my, self.session.yaw, pinned)
+        if not self.armed:
+            self._try_arm()
+            self.pointer.track(dt, mx, my, self.session.yaw, pinned)  # 手が止まれば、そこで構える
+            if not self.armed:
+                return self.session.rest_angle, 0.0
+        else:
+            self.pointer.track(dt, mx, my, self.session.yaw, pinned)
         return self.session.rest_angle + self.pointer.angle(my), self.pointer.yaw(mx)
 
     def set_paused(self, paused: bool) -> None:
