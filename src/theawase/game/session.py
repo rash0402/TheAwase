@@ -46,6 +46,10 @@ class SessionConfig:
     intake_time_min: float = 0.12
     intake_time_max: float = 0.30
     intake_time_step: float = 0.02
+    # 咥えバーの範囲と 1 回の操作での変化量 [s]（咥えている時間の基準 hold.T_hold_median。初期値も物理パラメータの値、既定 0.5 s）
+    hold_time_min: float = 0.25
+    hold_time_max: float = 2.0
+    hold_time_step: float = 0.25
 
 
 class Phase(enum.Enum):
@@ -196,6 +200,8 @@ class GameSession:
         self.intake_time_range = (min(self.cfg.intake_time_min, self.intake_time), max(self.cfg.intake_time_max, self.intake_time))
         if self.intake_time_range[0] <= sp.close_time:
             raise ValueError(f"session.intake_time_min は suction.close_time（{sp.close_time} s）より大きい値で書いてください（{self.cfg.intake_time_min!r}）")
+        self.hold_time = self.base_params.hold.T_hold_median  # 咥えている時間の基準 [s]（投をまたいで持ち越す）
+        self.hold_time_range = (min(self.cfg.hold_time_min, self.hold_time), max(self.cfg.hold_time_max, self.hold_time))
         self._new_round()
 
     # ------------------------------------------------------------------
@@ -204,6 +210,7 @@ class GameSession:
         self.world = World(p, mood=self.mood)
         self.world.set_activity(self.activity)
         self.world.set_intake_time(self.intake_time)
+        self.world.set_hold_median(self.hold_time)
         self.sim = Simulator(self.world)
         self.rest_angle = self.world.rod.hand_angle
         self.rest_yaw = self.world.rod.hand_yaw
@@ -232,6 +239,13 @@ class GameSession:
         self.intake_time = round(min(max(seconds, lo), hi), 3)
         self.world.set_intake_time(self.intake_time)
         return self.intake_time
+
+    def set_hold_time(self, seconds: float) -> float:
+        """咥えている時間の基準 [s] を変える。今の投の魚にも、次に咥えたときから効く。"""
+        lo, hi = self.hold_time_range
+        self.hold_time = round(min(max(seconds, lo), hi), 3)
+        self.world.set_hold_median(self.hold_time)
+        return self.hold_time
 
     def recast(self) -> None:
         """回収して打ち返す（毎回新しいエサを付けて新しい 1 投）。"""

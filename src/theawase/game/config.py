@@ -29,7 +29,8 @@ class InputConfig:
 
 # 正でなければならない項目と、0 を許す項目
 _POSITIVE = {"sensitivity", "trigger_rise", "trigger_window", "eval_time", "angle_max_offset", "activity_step",
-             "intake_time_min", "intake_time_max", "intake_time_step"}
+             "intake_time_min", "intake_time_max", "intake_time_step",
+             "hold_time_min", "hold_time_max", "hold_time_step"}
 _NON_NEGATIVE = {"rest_band", "yaw_sensitivity", "yaw_band", "trigger_rate", "yaw_limit", "activity",
                  "sweep_rest_tolerance", "sweep_drop_tolerance"}
 
@@ -82,7 +83,8 @@ def load_game_config(path: str | Path | None = None) -> tuple[InputConfig, Sessi
         return cls(**{k: _value(p, section, k, types[k] in (bool, "bool"), v) for k, v in raw.items()})
 
     inp, scfg = build(InputConfig, "input"), build(SessionConfig, "session")
-    if scfg.intake_time_min >= scfg.intake_time_max:
-        raise ValueError(f"{p}: session.intake_time_min は intake_time_max より小さい値で書いてください"
-                         f"（{scfg.intake_time_min!r}, {scfg.intake_time_max!r}）")
+    for name in ("intake_time", "hold_time"):
+        lo, hi = getattr(scfg, f"{name}_min"), getattr(scfg, f"{name}_max")
+        if lo >= hi:
+            raise ValueError(f"{p}: session.{name}_min は {name}_max より小さい値で書いてください（{lo!r}, {hi!r}）")
     return inp, scfg

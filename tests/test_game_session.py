@@ -126,8 +126,9 @@ def test_hooked_fish_label_is_not_flee():
     assert UnderwaterView.fish_label(f, snap_free) == "逃走"
 
 
-def test_app_input_without_real_window(monkeypatch):
-    """App の入力の流れ: 打ち返し・一時停止・窓の外。pygame がなくても動くよう、画面と描画は代用品にする。"""
+@pytest.fixture
+def fake_app(monkeypatch):
+    """pygame がなくても App を動かせるよう、画面と描画を代用品にした app モジュールと、マウスの位置 pos。"""
     import importlib
     import sys
     from types import SimpleNamespace as NS
@@ -145,53 +146,127 @@ def test_app_input_without_real_window(monkeypatch):
         A = importlib.import_module("theawase.game.app")
         for name in ("FloatView", "OverviewView", "UnderwaterView", "CatchShow"):
             monkeypatch.setattr(A, name, lambda *a, **k: MagicMock())
-        app = A.App(GameSession(seed=1))
-        s = app.session
-        key = lambda k: app.handle_event(NS(type=pg.KEYDOWN, key=k))
-
-        def frames(seconds, y=None):
-            y0, n, top = pos[1], max(int(seconds * 60), 1), 0.0
-            for i in range(1, n + 1):
-                if y is not None:
-                    pos[1] = round(y0 + (y - y0) * i / n)
-                app.update(1 / 60, *app.rod_input(1 / 60))
-                top = max(top, s.world.rod.hand_angle - s.rest_angle)
-            return top
-
-        # ↑↓ は選んだバーを動かす。起動時は活性、→ で吸い込みの時間、← で活性に戻る
-        key(pg.K_UP)
-        assert (s.activity, s.intake_time) == (0.6, 0.2)
-        key(pg.K_RIGHT)
-        key(pg.K_DOWN)
-        assert (s.activity, s.intake_time) == (0.6, 0.18)
-        key(pg.K_UP)
-        key(pg.K_LEFT)
-        key(pg.K_DOWN)
-        assert (s.activity, s.intake_time) == (0.5, 0.2)
-        frames(0.4)
-        assert frames(0.15, 540) == pytest.approx(0.36, abs=0.01)
-        assert s.phase is Phase.AWASE
-        key(pg.K_SPACE)  # 手が上がったまま打ち返し、手を戻して、また合わせる
-        frames(0.4, 680)
-        frames(0.5)
-        assert s.phase is Phase.FISHING
-        assert frames(0.15, 540) == pytest.approx(0.36, abs=0.01)
-        assert s.phase is Phase.AWASE
-        key(pg.K_SPACE)
-        frames(0.4, 680)
-        frames(0.5)
-        app.handle_event(NS(type=pg.WINDOWFOCUSLOST))
-        assert app.paused
-        pos[:] = [900, 250]
-        frames(0.1)
-        key(pg.K_p)
-        assert not app.paused
-        assert frames(0.3) < 1e-6
-        assert s.phase is Phase.FISHING and s.world.guard_trips == 0
+        yield A, pg, pos
     finally:
         for m in ("theawase.game.app", "theawase.game.render", "theawase.game.fonts", "theawase.game.fishart"):
             sys.modules.pop(m, None)
         sys.modules.update(saved)
+
+
+def test_app_input_without_real_window(fake_app):
+    """App の入力の流れ: 打ち返し・一時停止・窓の外。"""
+    from types import SimpleNamespace as NS
+
+    A, pg, pos = fake_app
+    app = A.App(GameSession(seed=1))
+    s = app.session
+    key = lambda k: app.handle_event(NS(type=pg.KEYDOWN, key=k))
+
+    def frames(seconds, y=None):
+        y0, n, top = pos[1], max(int(seconds * 60), 1), 0.0
+        for i in range(1, n + 1):
+            if y is not None:
+                pos[1] = round(y0 + (y - y0) * i / n)
+            app.update(1 / 60, *app.rod_input(1 / 60))
+            top = max(top, s.world.rod.hand_angle - s.rest_angle)
+        return top
+
+    # ↑↓ は選んだバーを動かす。起動時は活性、→ で吸い込みの時間、← で活性に戻る
+    key(pg.K_UP)
+    assert (s.activity, s.intake_time) == (0.6, 0.2)
+    key(pg.K_RIGHT)
+    key(pg.K_DOWN)
+    assert (s.activity, s.intake_time) == (0.6, 0.18)
+    key(pg.K_UP)
+    key(pg.K_RIGHT)
+    key(pg.K_RIGHT)  # 右端で止まる
+    key(pg.K_UP)
+    assert (s.activity, s.intake_time, s.hold_time) == (0.6, 0.2, 0.75)
+    key(pg.K_DOWN)
+    key(pg.K_LEFT)
+    key(pg.K_LEFT)
+    key(pg.K_DOWN)
+    assert (s.activity, s.intake_time, s.hold_time) == (0.5, 0.2, 0.5)
+    frames(0.4)
+    assert frames(0.15, 540) == pytest.approx(0.36, abs=0.01)
+    assert s.phase is Phase.AWASE
+    key(pg.K_SPACE)  # 手が上がったまま打ち返し、手を戻して、また合わせる
+    frames(0.4, 680)
+    frames(0.5)
+    assert s.phase is Phase.FISHING
+    assert frames(0.15, 540) == pytest.approx(0.36, abs=0.01)
+    assert s.phase is Phase.AWASE
+    key(pg.K_SPACE)
+    frames(0.4, 680)
+    frames(0.5)
+    app.handle_event(NS(type=pg.WINDOWFOCUSLOST))
+    assert app.paused
+    pos[:] = [900, 250]
+    frames(0.1)
+    key(pg.K_p)
+    assert not app.paused
+    assert frames(0.3) < 1e-6
+    assert s.phase is Phase.FISHING and s.world.guard_trips == 0
+
+
+class _Rect:
+    """文字の置き場所の検査に使う最小の矩形（pygame.Rect の代用）。"""
+
+    def __init__(self, x, y, w, h):
+        self.left, self.top, self.w, self.h = x, y, w, h
+
+    right = property(lambda s: s.left + s.w)
+    bottom = property(lambda s: s.top + s.h)
+    centerx = property(lambda s: s.left + s.w // 2)
+    centery = property(lambda s: s.top + s.h // 2)
+    size = property(lambda s: (s.w, s.h))
+
+    def overlaps(self, o):
+        return self.left < o.right and o.left < self.right and self.top < o.bottom and o.top < self.bottom
+
+
+@pytest.mark.parametrize("line_height", [1.0, 1.15])  # 文字の高さ / 大きさ（フォントで違う。ヒラギノは約 1.0）
+@pytest.mark.parametrize("width", [640, 1280])  # 水中ビューあり・なし
+@pytest.mark.parametrize("state", ["fishing", "awase", "no_bait", "result", "overview"])
+def test_hud_texts_do_not_overlap(fake_app, monkeypatch, state, width, line_height):
+    """画面の文字どうしが重ならない（版の表示と操作説明の 1 行目が重なっていた）。"""
+    from theawase.game.session import RoundResult
+
+    A, pg, _ = fake_app
+    pg.Rect = _Rect
+
+    def size(s, px):
+        return sum(px if ord(c) > 0x7F else 0.6 * px for c in s), line_height * px
+
+    drawn = []
+
+    def text(surf, s, pos, size_px=16, color=None, anchor="topleft", shadow=True):
+        w, h = size(s, size_px)
+        x = pos[0] - (w if "right" in anchor else w / 2 if anchor in ("midtop", "midbottom", "center") else 0)
+        y = pos[1] - (h if "bottom" in anchor else h / 2 if anchor == "center" else 0)
+        drawn.append((s, _Rect(x, y, w, h)))
+        return drawn[-1][1]
+
+    monkeypatch.setattr(A, "text", text)
+    monkeypatch.setattr(A.fonts, "get", lambda px: type("F", (), {"size": staticmethod(lambda s: size(s, px))}))
+    s = GameSession(seed=1)
+    app = A.App(s)
+    app.build = "claude/project-thread-cvuawt 68bbe04+変更あり"
+    app.show_overview = state == "overview"
+    app.float_view.rect = _Rect(0, 0, width, 550 if app.show_overview else 720)
+    app.overview.rect = _Rect(0, 550, width, 170)
+    s.score.update(miss=12, slipped=10, shallow=3, foul=2, tippet_break=4, line_break=1, self_hooked=2)
+    if state == "awase":
+        s.phase = Phase.AWASE
+    elif state == "no_bait":
+        monkeypatch.setattr(s, "baits_left", lambda: 0)
+    elif state == "result":
+        s.phase = Phase.RESULT
+        s.result = RoundResult("slipped", 0.0, "すっぽ抜け", "エサごと口から引き抜いた", ["エサを吸い込んでから 0.35 秒後に合わせた"])
+    app._draw_hud(pg.Surface())
+    assert any("マウス上下" in t for t, _ in drawn) == (state != "result")
+    hits = [(a, b) for i, (a, ra) in enumerate(drawn) for b, rb in drawn[i + 1:] if ra.overlaps(rb)]
+    assert hits == []
 
 
 def _with_events(events, kind, t0=1.0, result=None, **kw):
@@ -275,6 +350,7 @@ def test_slow_frames_do_not_make_awase_stronger():
     ("inputs:\n  sensitivity: 300\n", "未知の節"), ("input:\n  sensitivity: 0\n", "sensitivity"),
     ("input:\n  show_overview: 'false'\n", "show_overview"), ("session:\n  activity: .nan\n", "activity"),
     ("session:\n  intake_time_min: 0.4\n", "intake_time_min"),
+    ("session:\n  hold_time_max: 0.2\n", "hold_time_min"),
 ])
 def test_bad_game_config_is_reported(tmp_path, text, message):
     from theawase.game.config import load_game_config
@@ -304,3 +380,29 @@ def test_intake_time_bar_limits_and_carry_over():
     assert n * 1e-3 == pytest.approx(0.12, abs=0.003)
     slow = GameSession(CoreParams().override({"suction": {"duration": 0.37}}), seed=0)
     assert slow.intake_time == slow.intake_time_range[1] == pytest.approx(0.40)
+
+
+def test_hold_time_bar_scales_the_hold_from_next_take():
+    """咥えバー: 初期値は物理パラメータ、範囲で止まり、投をまたいで残る。同じ乱数なら保持の上限が比例して延びる。"""
+    import numpy as np
+
+    s = GameSession(seed=0)
+    assert s.hold_time == s.base_params.hold.T_hold_median == 0.5
+    assert s.set_hold_time(9.0) == s.cfg.hold_time_max == 2.0
+    assert s.set_hold_time(0.0) == s.cfg.hold_time_min == 0.25
+
+    def hold_base():
+        b = s.world.fish[0].brain
+        b.rng = np.random.default_rng(1)
+        b._begin_hold(0.0, 1.0)
+        return b.hold_base
+
+    short = hold_base()
+    s.set_hold_time(1.0)
+    assert s.world.fish[0].brain.hold_base == short  # 今咥えている魚の時間は変わらない
+    s.recast()
+    assert hold_base() == pytest.approx(4.0 * short)
+    s.world.set_hold_median(None)
+    assert hold_base() == pytest.approx(2.0 * short)
+    with pytest.raises(ValueError):
+        s.world.set_hold_median(0.0)

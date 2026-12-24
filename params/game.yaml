@@ -31,6 +31,11 @@ session:
   intake_time_min: 0.12
   intake_time_max: 0.30
   intake_time_step: 0.02
+  # 「咥え」の縦バーの範囲と 1 回の操作での変化量 [s]。魚がエサを咥えている時間の基準（長いほど遅い合わせも間に合う）。
+  # 初期値は物理パラメータ（params/default.yaml の hold.T_hold_median = 0.5 s）で決まる
+  hold_time_min: 0.25
+  hold_time_max: 2.0
+  hold_time_step: 0.25
   # 竿を左右に振れる角の上限（構えた向きからの差の絶対値）[rad]
   yaw_limit: 0.8
   # 左右の振りを合わせに数えるのは、竿が構えの高さ付近にあり（構えより sweep_rest_tolerance [rad] 以上下げていない）、

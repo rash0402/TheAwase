@@ -448,6 +448,17 @@ class World:
         for f in self.fish:
             f.suction.set_intake_time(seconds)
 
+    def set_hold_median(self, seconds: float | None) -> None:
+        """咥えている時間の上限の中央値 T̃_h [s] を外から与える（ゲーム画面の咥えバー）。None で params の値に戻す。
+
+        次に咥えたときから効く。今咥えている魚の時間は変えない。
+        """
+        if seconds is not None and not seconds > 0.0:
+            raise ValueError(f"咥えている時間は 0 より大きい値にしてください（{seconds!r}）")
+        for f in self.fish:
+            if hasattr(f.brain, "hold_median_override"):
+                f.brain.hold_median_override = seconds
+
     def mood_out(self) -> FishMood:
         """この投の終わりの魚の状態（次の投へ持ち越す）。空振り等の回数だけ泳層が浮く。"""
         bp = self.params.behavior
