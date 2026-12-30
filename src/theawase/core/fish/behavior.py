@@ -167,6 +167,7 @@ class HeraBrain:
         self.strike_started = False
         self.swallowed = False
         self.activity_override: float | None = None  # ゲーム画面の活性バーなど、外から活性 a を与えるとき
+        self.hold_median_override: float | None = None  # ゲーム画面の咥えバーなど、外から T̃_h [s] を与えるとき
         self.take_scale = 1.0  # 次の本吸い込みの流速の比（ムズッなら muzu_scale）
         self.kizami = False  # この保持で、咥えたまま小刻みに頭を沈めるか（刻み）
 
@@ -232,7 +233,8 @@ class HeraBrain:
     def _begin_hold(self, psi: float, facing: float) -> FishCommand:
         """取り込み成功: 保持時間の上限と事後動作 m を決める。"""
         p, h = self.p, self.hold
-        self._goto(HeraState.HOLD, float(self.rng.lognormal(math.log(h.T_hold_median), h.T_hold_logsigma)))
+        median = h.T_hold_median if self.hold_median_override is None else self.hold_median_override
+        self._goto(HeraState.HOLD, float(self.rng.lognormal(math.log(median), h.T_hold_logsigma)))
         self.hold_base, self.hold_factor, self.motion_t0 = self.duration, 1.0, 0.0
         probs = motion_probabilities(p.hold_motion_prior, self.activity, p.bottom_fishing,
                                      p.motion_k_activity, p.motion_k_bottom, p.activity_mean)
