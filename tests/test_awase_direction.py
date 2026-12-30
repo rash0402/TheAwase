@@ -132,16 +132,34 @@ def test_detector_finds_oblique_sets_but_not_pure_lateral():
 
 
 def test_session_yaw_input_swings_rod_and_is_limited():
+    """竿は竿掛けから立てた分だけ左右へ傾く（|yaw| ≤ 立てた量 / min_lift_ratio、かつ yaw_limit 以下）。"""
     cfg = SessionConfig()
     s = GameSession(seed=3)
     y0 = s.world.rod.hand_yaw
+    lift = 0.2
     for _ in range(5):
-        s.update(1 / 60, s.rest_angle, 0.2)
+        s.update(1 / 60, s.rest_angle + lift, 0.2)
     assert math.isclose(s.world.rod.hand_yaw, y0 + 0.2, abs_tol=1e-9)
     assert s.world.rod.tip()[2] > 0.15  # 穂先が釣り人から見て右へ
     for _ in range(3):
-        s.update(1 / 60, s.rest_angle, -5.0)  # 範囲で止まる
+        s.update(1 / 60, s.rest_angle + lift, -5.0)  # 立てた量で決まる範囲で止まる
+    assert math.isclose(s.world.rod.hand_yaw, y0 - min(cfg.yaw_limit, lift / cfg.min_lift_ratio), abs_tol=1e-9)
+    for _ in range(3):
+        s.update(1 / 60, s.rest_angle + 1.0, -5.0)  # 大きく立てても yaw_limit まで
     assert math.isclose(s.world.rod.hand_yaw, y0 - cfg.yaw_limit, abs_tol=1e-9)
+
+
+def test_rod_does_not_swing_sideways_without_lift():
+    """竿を立てずに手を横へ（構えの高さで・下げながら）動かしても、竿は竿掛けに載ったまま横へ振れず、ウキも動かない。"""
+    for angle_off in (0.0, -0.05, -0.3):
+        s = GameSession(seed=3)
+        y0 = s.world.rod.hand_yaw
+        f0 = s.snapshot.float_top
+        for k in range(60):
+            s.update(1 / 60, s.rest_angle + angle_off, 0.6 * min(k / 9, 1.0))
+        assert s.world.rod.hand_yaw == y0
+        assert abs(s.snapshot.float_top[1] - f0[1]) < 0.002
+        assert s.phase.name == "FISHING"
 
 
 @pytest.mark.slow
