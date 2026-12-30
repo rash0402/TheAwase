@@ -269,10 +269,13 @@ class App:
         lo, hi = s.intake_time_range
         h_lo, h_hi = s.hold_time_range
         level = "低い" if a < 0.34 else ("高い" if a > 0.66 else "ふつう")
+        # 咥えは基準値で、実際に咥えている時間はその 2〜3 倍になる（刻み・潜行・飲み込みで延びる）。
+        # 結果欄の実時間と見比べて誤解しないよう、秒では出さない
+        hold = "短い" if s.hold_time < 0.5 else ("長い" if s.hold_time >= 1.0 else "ふつう")
         bars = (
             ("活性", a, f"{a:.1f}", level, (int(120 + 110 * a), int(170 - 40 * a), int(200 - 140 * a))),
             ("吸込", (s.intake_time - lo) / (hi - lo), f"{s.intake_time:.2f}", "秒", (120, 185, 215)),
-            ("咥え", (s.hold_time - h_lo) / (h_hi - h_lo), f"{s.hold_time:.2f}", "秒", (140, 200, 130)),
+            ("咥え", (s.hold_time - h_lo) / (h_hi - h_lo), hold, "", (140, 200, 130)),
         )
         for i, (name, u, value, note, col) in enumerate(bars):
             on = i == self.bar
@@ -284,7 +287,8 @@ class App:
             c = TEXT if on else SUBTEXT
             text(scr, name, (r.centerx, r.top - 10), 13, c, anchor="midbottom")
             text(scr, value, (r.centerx, r.bottom + 10), 13, c, anchor="midtop")
-            text(scr, note, (r.centerx, r.bottom + 27), 12, SUBTEXT, anchor="midtop")
+            if note:
+                text(scr, note, (r.centerx, r.bottom + 27), 12, SUBTEXT, anchor="midtop")
             if on:  # 上下に動くことを示す三角
                 x = r.centerx
                 pygame.draw.polygon(scr, (240, 215, 150), [(x - 5, r.top - 3), (x + 5, r.top - 3), (x, r.top - 8)])
@@ -319,6 +323,8 @@ class App:
                 text(scr, t, (x, y), sz, c, anchor="topright", shadow=False)
                 y += sz + 6
             bottom = box.bottom
+            if self.float_view.show is not None and not self.show_overview:
+                self.float_view.show.text_top = bottom + 8  # 「釣れた！」を結果の欄の下へ
         elif s.phase is Phase.AWASE:
             bottom = text(scr, "アワセ…", (x, ov.top + 8), 15, (230, 225, 200), anchor="topright", shadow=False).bottom
         elif s.baits_left() == 0:

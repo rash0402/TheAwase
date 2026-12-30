@@ -151,6 +151,12 @@ def fake_app(monkeypatch):
         for m in ("theawase.game.app", "theawase.game.render", "theawase.game.fonts", "theawase.game.fishart"):
             sys.modules.pop(m, None)
         sys.modules.update(saved)
+        # パッケージの属性にも代用品のモジュールが残るので戻す（from theawase.game import app が拾ってしまう）
+        import theawase.game as pkg
+        for name in ("app", "render", "fonts", "fishart"):
+            pkg.__dict__.pop(name, None)
+            if f"theawase.game.{name}" in saved:
+                setattr(pkg, name, saved[f"theawase.game.{name}"])
 
 
 def test_app_input_without_real_window(fake_app):
@@ -406,3 +412,41 @@ def test_hold_time_bar_scales_the_hold_from_next_take():
     assert hold_base() == pytest.approx(2.0 * short)
     with pytest.raises(ValueError):
         s.world.set_hold_median(0.0)
+
+
+@pytest.mark.parametrize("underwater", [True, False])
+def test_catch_text_is_below_result_panel(monkeypatch, underwater):
+    """「釣れた！」の文字が、右上の結果の欄に隠れない。"""
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    from theawase.game import app as A
+    from theawase.game import render as R
+    from theawase.game.session import RoundResult
+
+    drawn, original = [], R.text
+
+    def text(surf, s, *a, **k):
+        r = original(surf, s, *a, **k)
+        drawn.append((s, r))
+        return r
+
+    pygame.init()
+    A.fonts._cache.clear()  # 前のテストが pygame を終了すると、作り置きのフォントは使えない
+    R._TEXT_CACHE.clear()
+    try:
+        s = GameSession(seed=2)
+        app = A.App(s, show_underwater=underwater)
+        s.phase, s.result_t = Phase.RESULT, s.world.t
+        s.result = RoundResult("hooked", 0.0, "口掛かり！", "成功", [f"説明の {i} 行目の長い文字列です" for i in range(6)])
+        monkeypatch.setattr(A, "text", text)
+        monkeypatch.setattr(R, "text", text)
+        for _ in range(90):  # 1.5 秒: 魚の大きさと釣果も出ている
+            drawn.clear()
+            app.update(1 / 60, s.rest_angle)
+            app.draw()
+        catch = [r for t, r in drawn if t.startswith(("釣れた", "ヘラブナ", "釣果 "))]
+        panel_bottom = next(r.bottom for t, r in drawn if t.startswith("Space で回収"))
+        assert len(catch) == 3
+        assert min(r.top for r in catch) >= panel_bottom
+    finally:
+        pygame.quit()

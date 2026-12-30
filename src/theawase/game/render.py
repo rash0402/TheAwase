@@ -941,6 +941,7 @@ class CatchShow:
         # 合わせで竿を振った向きへウキが抜け、魚の口から伸びる糸もそちらへ向かい、魚の頭もそちらを向く
         self.side = 1 if yaw > self.YAW_SIDE else -1
         self.count = count
+        self.text_top = 0  # 「釣れた！」をこれより上に出さない [px]（右上の結果の欄の下端。App が入れる）
         self.length = params.fish.length
         self.mass = params.fish.mass
         self.outline = _fish_outline(params.fish.length, params.fish.body_depth)
@@ -1184,7 +1185,7 @@ class CatchShow:
             return
         pop = min((tau - 0.4) / 0.25, 1.0)
         size = int(20 + 26 * pop)
-        y = rect.top + max(92, int(rect.h * 0.27))  # 縦に長い画面では、右上の結果表示の下へ
+        y = max(rect.top + max(92, int(rect.h * 0.27)), self.text_top)
         text(surf, "釣れた！", (rect.centerx, y), size, (255, 225, 120), anchor="midtop")
         if tau > 1.0:
             text(surf, f"ヘラブナ {self.length * 100:.0f} cm・{self.mass:.2f} kg", (rect.centerx, y + 56), 17, TEXT, anchor="midtop")
