@@ -62,6 +62,9 @@ struct StageFrame {
                 for k in 0..<3 { ripples.append(Ripple(x: v.top_x, start: v.t + 0.12 * Double(k), strength: 1)) }
             }
             landed = (landed ?? 0) + dt
+            // 走るウキと、その後に浮く魚を真ん中で見せる
+            let x = camera.x ?? v.top_x
+            camera.x = x + (v.top_x - x) * (1 - exp(-dt / 0.2))
         } else {
             landed = nil
             var x = camera.x ?? v.top_x
@@ -73,6 +76,9 @@ struct StageFrame {
         var target = Stage.rest
         if v.top_y > 0.13 { target = min(Stage.rest + (v.top_y - 0.13) * 4.5, 0.80) }
         if v.top_y < 0 { target = max(Stage.rest + v.top_y * 3.0, 0.38) }
+        // 結果の札は画面の下側に出るので、水際とウキ・魚をその上に置く
+        if v.phase == TA_RESULT { target = min(target, Stage.rest) }
+        if v.landed { target = Stage.landing }
         camera.water += (target - camera.water) * (1 - exp(-dt / (abs(target - Stage.rest) > 0.001 ? 0.08 : 0.4)))
         cameraX = camera.x ?? v.top_x
         water = camera.water
@@ -81,6 +87,7 @@ struct StageFrame {
 
 struct Stage: View {
     static let rest = 0.60
+    static let landing = 0.48  // 釣れた後の水面の高さ
     static let scale = 3600.0  // [pt/m]。1 目盛り（1 cm）が 36 pt
     @ObservedObject var clock: StageClock
 
@@ -230,7 +237,9 @@ struct StagePainter {
         let run = min(t / 1.1, 1)
         var under = c
         under.opacity = 1 - min(max((t - 0.9) / 0.4, 0), 1)
-        float(under, dx: frame.side * 0.035 * sin(run * .pi * 1.5), dy: -max(frame.top.y, 0) * min(t / 0.25, 1) - 0.03 * sin(run * .pi))
+        // 水面のすぐ下を走らせる（深いと濁りで見えない）。左右は画面に収まる幅まで
+        let settle = min(t / 0.25, 1)
+        float(under, dx: frame.side * 0.025 * sin(run * .pi * 1.5), dy: (-0.008 - frame.top.y) * settle - 0.012 * sin(run * .pi))
         let up = min(max((t - 1.1) / 0.6, 0), 1), ease = 1 - pow(1 - up, 3)
         guard up > 0 else { return }
         var fish = c
@@ -239,12 +248,15 @@ struct StagePainter {
         fish.translateBy(x: size.width / 2 + frame.side * 14 * exp(-t), y: line + 12 + 70 * (1 - ease) + 3 * sin(t * 2.2))
         fish.scaleBy(x: -frame.side, y: 1)
         fish.rotate(by: .degrees(4 * sin(t * 1.7)))
-        fish.draw(Image("hera_side"), in: CGRect(x: -w / 2, y: -h / 2, width: w, height: h))
-        // 体の下側は水にかすむ
-        var veil = c
-        veil.opacity = 0.55 * ease
-        veil.fill(Path(ellipseIn: CGRect(x: size.width / 2 - w * 0.62, y: line + h * 0.20, width: w * 1.24, height: h * 0.55)),
-                  with: .color(Color(red: 0.16, green: 0.27, blue: 0.24)))
+        // 体の下側は水にかすむ。魚の絵の上だけに塗る
+        fish.drawLayer { layer in
+            let box = CGRect(x: -w / 2, y: -h / 2, width: w, height: h)
+            layer.draw(Image("hera_side"), in: box)
+            layer.blendMode = .sourceAtop
+            let haze = Color(red: 0.16, green: 0.27, blue: 0.24)
+            layer.fill(Path(box), with: .linearGradient(Gradient(colors: [haze.opacity(0), haze.opacity(0.75)]),
+                                                       startPoint: CGPoint(x: 0, y: -h * 0.05), endPoint: CGPoint(x: 0, y: h * 0.45)))
+        }
         for k in 0..<3 {
             let r = w * (0.52 + 0.12 * Double(k)) + 5 * sin(t * 2 + Double(k))
             c.stroke(Path(ellipseIn: CGRect(x: size.width / 2 - r, y: line + 16 - r * 0.2, width: 2 * r, height: r * 0.4)),
