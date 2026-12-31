@@ -8,6 +8,7 @@ enum Wire {
     static let service = CBUUID(string: "7A5E0001-3C1B-4E5D-9B7F-6D1C0A52E9F4")
     static let motion = CBUUID(string: "7A5E0002-3C1B-4E5D-9B7F-6D1C0A52E9F4")
     static let control = CBUUID(string: "7A5E0003-3C1B-4E5D-9B7F-6D1C0A52E9F4")
+    static let replay = CBUUID(string: "7A5E0004-3C1B-4E5D-9B7F-6D1C0A52E9F4")  // 振り返り: 番号, 何番目, 全部でいくつ, 中身
     static let version: UInt8 = 2
     static let headSize = 8
     static let sampleSize = 10

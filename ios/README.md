@@ -75,6 +75,12 @@ cd ~/local/project_workspace/TheAwase-iphone
 
 つながる前の画面で、それぞれを試せます。振動を切ることもできます。
 
+### 合わせた後に見返す
+
+結果が出ると「振り返る」が現れます。合わせの約 4 秒前から結果までの、ウキの動きと水中（エサ・魚）を同じ時刻で並べて再生します。
+下の線はトップの目盛りの動きで、エサが口の中にあった間と合わせの瞬間に印が付きます。線を指でなぞると、その時刻を見られます。
+水中の様子は、結果が決まるまで iPhone へ送りません。打ち返すと閉じます。マウスで合わせた投は対象外です。
+
 感度は `--phone-gain`、揺れの遊びと通信のならしは `params/game.yaml` の `phone_*` で変えられます。
 
 ## つながらない・振動しないとき
@@ -108,6 +114,7 @@ git branch -d claude/project-thread-ly373i
 - `RodLink.swift`: CoreMotion の姿勢（100 Hz）を Bluetooth LE の通知で送る。端末の長辺の単位ベクトルを、鉛直を z とする座標で送るだけで、竿の角度への変換と構えの判定は Mac 側（`src/theawase/game/phone.py`）が行う。
 - `Wire.swift`: 通信の形式。Mac 側の `src/theawase/game/phone_ble.py` と同じ値にする（`tests/test_phone_ble.py` が検査する）。
 - `Haptics.swift`: 振動の形。合図はゲームが決め、アプリは鳴らすだけ。
+- `Replay.swift` / `ReplayView.swift`: 振り返りのデータと画面。ウキと水中の絵は Bluetooth に依存しない。形式は `src/theawase/game/replay.py` と揃える。
 - `Screens.swift`: 画面。SwiftUI だけで書いてあり、`ios/tools/render_screens.swift` で Mac 上で画像にできる。
 - `ios/tools/make_icon.py`: アイコンを描く。
 

@@ -19,6 +19,7 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
     private var echo: UInt8 = 0
     private var commandID: UInt16 = 0
     private var command = Wire.Command.none
+    private var parts = ReplayParts()
     private var elevationTime: TimeInterval = 0
 
     func start() {
@@ -86,7 +87,8 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
             let m = CBMutableCharacteristic(type: Wire.motion, properties: .notify, value: nil, permissions: .readable)
             let c = CBMutableCharacteristic(type: Wire.control, properties: .writeWithoutResponse, value: nil, permissions: .writeable)
             let service = CBMutableService(type: Wire.service, primary: true)
-            service.characteristics = [m, c]
+            let r = CBMutableCharacteristic(type: Wire.replay, properties: .write, value: nil, permissions: .writeable)
+            service.characteristics = [m, c, r]
             motionCharacteristic = m
             peripheral.removeAllServices()
             peripheral.add(service)
@@ -131,6 +133,7 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
         echo = 0
         commandID = 0
         command = .none
+        parts = ReplayParts()
         pending.removeAll()
         peripheral.stopAdvertising()
         peripheral.setDesiredConnectionLatency(.low, for: central)
@@ -160,9 +163,17 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
+        // 応答を待つ書き込みは振り返りだけ。まとめて届いても、応答は最初の 1 件に 1 回だけ返す決まり
+        if let first = requests.first, first.characteristic.uuid == Wire.replay {
+            peripheral.respond(to: first, withResult: .success)
+        }
         for request in requests {
             guard request.central.identifier == central?.identifier,
                   let value = request.value, let first = value.first else { continue }
+            if request.characteristic.uuid == Wire.replay {
+                if let data = parts.add(Array(value)) { state.replay = Replay(data) }
+                continue
+            }
             let body = value.dropFirst()
             switch Wire.Message(rawValue: first) {
             case .state:
@@ -185,6 +196,7 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
         next.hits = Int(b[2]) | Int(b[3]) << 8
         next.strikes = Int(b[4]) | Int(b[5]) << 8
         next.text = String(decoding: b[6...], as: UTF8.self)
+        if [.none, .arming, .fishing, .mouse].contains(next.phase) { next.replay = nil }  // 次の投に移った
         if next != state { state = next }  // 同じ内容が 0.5 秒ごとに届くので、変わったときだけ描き直す
     }
 }

@@ -9,7 +9,8 @@ Bluetooth を使う部分は別のプロセス（python -m theawase.game.phone_b
 
 親子の間は 1 行 1 件の JSON:
     子 → 親   {"g": 段階, "e": 詳細} / {"t": 受信時刻 [s], "p": 通知の 16 進} / {"r": 往復 [s]}
-    親 → 子   {"v": 画面の状態（段階, 結果, 釣果, 合わせの回数, 文）} / {"h": 振動の番号}
+              {"m": 送った振り返りの大きさ, "s": かかった時間 [s]}
+    親 → 子   {"v": 画面の状態（段階, 結果, 釣果, 合わせの回数, 文）} / {"h": 振動の番号} / {"m": 振り返りの 16 進}
 時刻は time.perf_counter（macOS・Linux ではプロセスをまたいで共通の時計）。
 """
 
@@ -32,11 +33,13 @@ log = logging.getLogger(__name__)
 SERVICE_UUID = "7A5E0001-3C1B-4E5D-9B7F-6D1C0A52E9F4"
 MOTION_UUID = "7A5E0002-3C1B-4E5D-9B7F-6D1C0A52E9F4"  # 通知: iPhone → Mac
 CONTROL_UUID = "7A5E0003-3C1B-4E5D-9B7F-6D1C0A52E9F4"  # 書き込み: Mac → iPhone
+REPLAY_UUID = "7A5E0004-3C1B-4E5D-9B7F-6D1C0A52E9F4"  # 書き込み（応答つき）: 結果が出た後の振り返り
 VERSION = 2
 COMMANDS = {1: "recast", 2: "rearm"}
 MSG_STATE, MSG_HAPTIC, MSG_PING = 1, 2, 3
 HAPTICS = {"strike": 1, "catch": 2, "slip": 3, "snap": 4, "heavy": 5, "armed": 6}
 PHASES = {"none": 0, "arming": 1, "fishing": 2, "awase": 3, "result": 4, "paused": 5, "mouse": 6}
+KEEP_REPLAY = (PHASES["awase"], PHASES["result"], PHASES["paused"])  # 振り返りを送り続けてよい段階
 OUTCOMES = {"": 0, "hooked": 1, "foul": 2, "tippet_break": 3, "line_break": 4, "shallow": 5, "slipped": 6, "miss": 7,
             "self_hooked": 8, "sim_error": 9}
 
@@ -82,6 +85,13 @@ def state_message(view: list, limit: int) -> bytes:
     return head + text.encode()[:max(limit - len(head), 0)].decode(errors="ignore").encode()
 
 
+def replay_chunks(data: bytes, number: int, limit: int) -> list[bytes]:
+    """振り返りを、番号・何番目か・全部でいくつか、の 3 バイトを付けて分ける。255 個に収まらなければ空（送らない）。"""
+    size = limit - 3
+    parts = [data[i:i + size] for i in range(0, len(data), size)] if size > 0 else []
+    return [bytes([number, i, len(parts)]) + d for i, d in enumerate(parts)] if len(parts) <= 255 else []
+
+
 class BleLink:
     """ゲーム側の窓口。子プロセスを動かし、届いた姿勢を stream に入れる。PhoneServer と同じ形で使う。"""
 
@@ -116,6 +126,10 @@ class BleLink:
     def haptic(self, name: str) -> None:
         self._send({"h": HAPTICS[name]})
 
+    def replay(self, data: bytes) -> None:
+        """結果が出た後の振り返りを送る。次の投に移ると、残りは送らずに捨てる。"""
+        self._send({"m": data.hex()})
+
     def _send(self, m: dict) -> None:
         try:
             self._proc.stdin.write(json.dumps(m) + "\n")
@@ -139,6 +153,8 @@ class BleLink:
             self.stage, self.detail = m["g"], m.get("e", "")
         elif "r" in m:
             self.stream.set_rtt(m["r"])
+        elif "m" in m:
+            log.info("振り返り %d バイトを %.2f 秒で送りました", m["m"], m["s"])
         else:
             p = parse_packet(bytes.fromhex(m["p"]))
             samples = [(self._seq + i, t, d) for i, (t, d) in enumerate(p["samples"])]
@@ -170,15 +186,42 @@ class _Worker:
         self.stop = asyncio.Event()
         self.client = None
         self.control = None
+        self.replay_char = None
+        self.replay_task: asyncio.Task | None = None
+        self.replay_no = 0
         self.ping = 0
         self.ping_t: float | None = None
 
     async def command(self, m: dict) -> None:
         if "v" in m:
             self.view = m["v"]
+            if self.view[0] not in KEEP_REPLAY:
+                self.cancel_replay()
             await self.write_state()
         elif "h" in m:
             await self.write(bytes([MSG_HAPTIC, m["h"]]))
+        elif "m" in m:
+            self.cancel_replay()
+            # 応答を待つ書き込みなので、振動や画面の書き込みを止めないよう別に走らせる
+            self.replay_task = asyncio.ensure_future(self.write_replay(bytes.fromhex(m["m"])))
+
+    def cancel_replay(self) -> None:
+        if self.replay_task is not None:
+            self.replay_task.cancel()
+            self.replay_task = None
+
+    async def write_replay(self, data: bytes) -> None:
+        client, char = self.client, self.replay_char
+        if client is None or char is None:
+            return
+        self.replay_no = self.replay_no % 255 + 1
+        t0 = time.perf_counter()
+        try:
+            for part in replay_chunks(data, self.replay_no, self.control.max_write_without_response_size):
+                await client.write_gatt_char(char, part, response=True)
+        except Exception as exc:  # 切れた。振り返りだけをあきらめる
+            return log.debug("振り返りを送れません: %s", exc)
+        self.emit({"m": len(data), "s": round(time.perf_counter() - t0, 3)})
 
     async def write(self, data: bytes) -> None:
         if self.client is None or self.control is None:
@@ -206,6 +249,7 @@ class _Worker:
         self.emit({"g": "link"})
         async with BleakClient(device, disconnected_callback=lambda _: lost.set(), timeout=CONNECT_TIMEOUT) as client:
             self.control = client.services.get_characteristic(CONTROL_UUID)
+            self.replay_char = client.services.get_characteristic(REPLAY_UUID)
             self.client = client
             try:
                 await client.start_notify(MOTION_UUID, self.on_motion)
@@ -215,7 +259,8 @@ class _Worker:
                     await self.write(bytes([MSG_PING, self.ping]))
                     await _wait_any(RESEND, lost, self.stop)
             finally:
-                self.client = self.control = None
+                self.cancel_replay()
+                self.client = self.control = self.replay_char = None
 
     async def run(self) -> None:
         try:

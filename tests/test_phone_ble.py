@@ -56,7 +56,7 @@ def test_old_app_is_reported():
 
 def test_swift_side_uses_the_same_values():
     src = SWIFT.read_text(encoding="utf-8")
-    for name, uuid in (("service", B.SERVICE_UUID), ("motion", B.MOTION_UUID), ("control", B.CONTROL_UUID)):
+    for name, uuid in (("service", B.SERVICE_UUID), ("motion", B.MOTION_UUID), ("control", B.CONTROL_UUID), ("replay", B.REPLAY_UUID)):
         assert f'static let {name} = CBUUID(string: "{uuid}")' in src
     num = lambda pat: int(re.search(pat, src)[1])
     assert num(r"version: UInt8 = (\d+)") == B.VERSION
@@ -129,7 +129,7 @@ def test_link_survives_a_killed_child_and_a_missing_library():
 def test_worker_connects_sends_and_reconnects(monkeypatch):
     """代用の bleak で、探す → つなぐ → 文・振動・ping を送る → 切れたら探し直す、を通す。"""
     bleak = pytest.importorskip("bleak")
-    log, wrote, clients = [], [], []
+    log, wrote, clients, replays = [], [], [], []
 
     class Client:
         def __init__(self, device, disconnected_callback, timeout):
@@ -148,7 +148,11 @@ def test_worker_connects_sends_and_reconnects(monkeypatch):
             self.cb = cb
 
         async def write_gatt_char(self, ch, data, response):
-            assert ch.uuid == B.CONTROL_UUID and response is False
+            assert response is (ch.uuid == B.REPLAY_UUID)
+            if response:
+                await asyncio.sleep(0.005)
+                replays.append(bytes(data))
+                return
             wrote.append(bytes(data))
             if data[0] == B.MSG_PING:
                 self.cb(None, bytearray(packet([(0.0, 0.1)], echo=data[1])))
@@ -167,6 +171,19 @@ def test_worker_connects_sends_and_reconnects(monkeypatch):
         await w.command({"v": [1, 0, 0, 0, "構え"]})  # つながる前の文は、つながってから届く
         await asyncio.sleep(0.05)
         await w.command({"h": 1})
+        # 振り返りは分けて届く。送っている間も振動は待たされず、次の投へ移ると残りは送らない
+        await w.command({"v": [4, 1, 1, 1, ""]})
+        await w.command({"m": bytes(range(50)).hex()})
+        await asyncio.sleep(0.05)
+        assert [r[:3] for r in replays] == [bytes([1, i, 3]) for i in range(3)] and b"".join(r[3:] for r in replays) == bytes(range(50))
+        await w.command({"m": bytes(170).hex()})
+        await asyncio.sleep(0.008)
+        await w.command({"h": 2})
+        assert wrote[-1] == bytes([B.MSG_HAPTIC, 2]) and len(replays) < 13
+        await w.command({"v": [1, 0, 1, 1, ""]})
+        n = len(replays)
+        await asyncio.sleep(0.03)
+        assert len(replays) == n
         clients[0].lost(None)
         await asyncio.sleep(0.05)
         assert len(clients) >= 2
@@ -175,6 +192,8 @@ def test_worker_connects_sends_and_reconnects(monkeypatch):
 
     asyncio.run(main())
     assert B.state_message([1, 0, 0, 0, "構え"], 20) in wrote and bytes([B.MSG_HAPTIC, 1]) in wrote
+    assert {"m": 50} == {k: v for m in log if isinstance(m, dict) and "m" in m for k, v in m.items() if k == "m"}
+    assert B.replay_chunks(bytes(5000), 1, 20) == []  # 小さすぎる書き込みに無理に詰めない
     stages = [m["g"] for m in log if isinstance(m, dict) and "g" in m]
     assert stages[:4] == ["scan", "link", "scan", "link"]
     assert any("r" in m for m in log if isinstance(m, dict)) and log.count("closed") == len(clients)
@@ -188,7 +207,7 @@ def test_haptics_only_for_own_action_and_results(fake_app, monkeypatch):  # noqa
     buzz, made = [], []
 
     def link(stream):
-        made.append(NS(kind="app", status="", stage="scan", detail="", dead=False, haptic=buzz.append, show=lambda v: None, close=lambda: None))
+        made.append(NS(kind="app", status="", stage="scan", detail="", dead=False, haptic=buzz.append, show=lambda v: None, replay=None, close=lambda: None))
         return made[-1]
 
     monkeypatch.setattr(B, "BleLink", link)

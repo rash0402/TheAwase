@@ -46,6 +46,7 @@ struct RodState: Equatable {
     var strikes = 0
     var text = ""  // Mac からの説明。1 行目が見出しのこともある
     var elevation = 0.0  // 端末の仰角 [rad]。構える前だけ更新する
+    var replay: Replay?  // 結果が出た後だけ届く
 }
 
 struct RodActions {
@@ -68,11 +69,44 @@ struct RodScreen: View {
     let state: RodState
     @Binding var hapticsOn: Bool
     var actions = RodActions()
+    @State var reviewing = false
+    var reviewAt: Double?  // 振り返りをこの時刻で止めて開く（画面の見本用）
 
     /// ウキを見ている間は、手元の明かりが目に入らないよう落とす
     private var quiet: Bool { state.link == .connected && state.phase == .fishing && state.text.isEmpty }
 
     var body: some View {
+        Group {
+            if reviewing, let replay = state.replay {
+                review(replay)
+            } else {
+                rod
+            }
+        }
+        .foregroundStyle(Ink.paper)
+        .onChange(of: state.replay == nil) { _, gone in if gone { reviewing = false } }
+    }
+
+    /// 振り返りの間は手に持って見る画面。竿の絵は出さず、打ち返しだけを残す
+    private func review(_ replay: Replay) -> some View {
+        VStack(spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(firstLine).font(Ink.mincho(24)).foregroundStyle(state.outcome == .hooked ? Ink.gold : Ink.paper)
+                Spacer()
+                Button { reviewing = false } label: {
+                    Text("閉じる").frame(minWidth: 64, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            ReplayPlayer(replay: replay, stopAt: reviewAt)
+            HoldPad(title: "長押しで打ち返す", seconds: 0.4, prominent: false, action: actions.recast)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .background(Ink.deep)
+    }
+
+    private var rod: some View {
         GeometryReader { g in
             VStack(spacing: 0) {
                 Shaft().frame(height: g.size.height * 0.09)
@@ -88,7 +122,6 @@ struct RodScreen: View {
             }
             .frame(width: g.size.width, height: g.size.height)
         }
-        .foregroundStyle(Ink.paper)
         .opacity(quiet ? 0.45 : 1)
         .background(LinearGradient(colors: quiet ? [Ink.deep, Ink.deep] : [Ink.water, Ink.deep],
                                    startPoint: .top, endPoint: .bottom))
@@ -168,7 +201,20 @@ struct RodScreen: View {
             Button(action: actions.openSettings) { PadLabel(title: "設定を開く", prominent: true) }
                 .buttonStyle(.plain)
         case .connected where state.phase == .result:
-            HoldPad(title: "長押しで打ち返す", seconds: 0.4, prominent: true, action: actions.recast)
+            VStack(spacing: 10) {
+                // 届くまでの間も場所を空けておき、打ち返しの位置を動かさない
+                Button { reviewing = true } label: {
+                    Text("振り返る")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(Ink.paper.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .opacity(state.replay == nil ? 0 : 1)
+                .disabled(state.replay == nil)
+                HoldPad(title: "長押しで打ち返す", seconds: 0.4, prominent: true, action: actions.recast)
+            }
         case .connected where state.phase == .fishing:
             HStack(spacing: 12) {
                 // 待っている間に触れても働かないよう、長めに押す

@@ -39,6 +39,7 @@ from theawase.game.camera3d import yaw_text
 from theawase.game.config import InputConfig, load_game_config
 from theawase.game.phone import PhoneRod, PhoneStream, PhoneView
 from theawase.game.pointer import PointerRod
+from theawase.game.replay import ReplayRecorder
 from theawase.game.session import GameSession, Phase, SessionConfig
 from theawase.game.tailscale import is_tailscale_address
 
@@ -210,6 +211,7 @@ class App:
         self.phone: PhoneInput | None = None  # いま使っている（最後に使った）もの
         self.use_phone = False
         self.phone_error = ""
+        self.replay = ReplayRecorder()
         self._felt: set[str] = set()  # この合わせで、もう手に返した結果
         self._armed_seen = False
         self._qr = None
@@ -356,6 +358,18 @@ class App:
                 self._felt.add(name)
                 send(name)
 
+    def _phone_replay(self, phase0: Phase) -> None:
+        """直前の数秒を録っておき、結果が決まった時にだけ iPhone へ渡す。水中は答えなので、合わせる前には送らない。"""
+        s = self.session
+        if phase0 is Phase.RESULT:
+            return
+        self.replay.feed(s)
+        if s.phase is Phase.RESULT:
+            data = self.replay.encode(s)
+            if data is not None:
+                self.phone.server.show(self._phone_view())  # 結果を先に出す
+                self.phone.server.replay(data)
+
     def _phone_input(self, dt: float) -> tuple[float, float]:
         ph = self.phone
         for c in ph.poll(dt):
@@ -453,6 +467,8 @@ class App:
         if self.use_phone:
             self._phone_haptics(phase0, self._armed_seen)
             self._armed_seen = self.phone.rod.armed
+            if self.phone.server.kind == "app":
+                self._phone_replay(phase0)
         if res is not None and res.kind == "hooked" and self.float_view.show is None:
             snap = self.session.snapshot
             self.float_view.celebrate(CatchShow(self.session.world.params, snap.t, self.session.hits,

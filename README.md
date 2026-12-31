@@ -101,6 +101,7 @@ src/theawase/game/
   phone.py       iPhone の姿勢から竿の角度（座標系、通信の揺らぎのならし、構え）。描画・通信に非依存
   phone_server.py  iPhone の Safari にページ（phone_page.html）を配り、姿勢を受け取る HTTPS サーバ
   phone_ble.py   専用の iPhone アプリ（ios/）との Bluetooth。別プロセスで受け、振動の合図を送る
+  replay.py      合わせた後の振り返り（ウキと水中の記録）。結果が出てから iPhone へ送る
   tailscale.py   Tailscale のアドレスの検出と、正規の証明書での中継（tailscale serve）
   render.py      描画: ウキの視点・全体図・水中ビュー
   app.py         メインループと操作（エントリーポイント theawase）
