@@ -135,7 +135,7 @@ def fake_app(monkeypatch):
     from unittest.mock import MagicMock
 
     pg = MagicMock()
-    for i, k in enumerate("QUIT KEYDOWN WINDOWFOCUSLOST K_ESCAPE K_q K_TAB K_SPACE K_r K_p K_UP K_DOWN K_LEFT K_RIGHT K_h K_o K_f K_c K_n".split()):
+    for i, k in enumerate("QUIT KEYDOWN WINDOWFOCUSLOST K_ESCAPE K_q K_TAB K_SPACE K_r K_p K_UP K_DOWN K_LEFT K_RIGHT K_h K_o K_f K_c K_n K_b".split()):
         setattr(pg, k, 1000 + i)
     pos = [320, 680]
     pg.mouse.get_pos = lambda: tuple(pos)

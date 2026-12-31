@@ -342,8 +342,10 @@ def test_app_with_phone(fake_app, monkeypatch):  # noqa: F811
     from theawase.game.config import InputConfig
 
     A, pg, _ = fake_app
-    now, k = [100.0], [0]
-    monkeypatch.setattr(PS, "PhoneServer", lambda *a, **kw: NS(status="", url="https://x/", stage="none", hosts=["x"], host_index=0))
+    now, k, views = [100.0], [0], []
+    monkeypatch.setattr(PS, "PhoneServer", lambda *a, **kw: NS(status="", url="https://x/", stage="none", hosts=["x"], host_index=0,
+                                                                kind="web", dead=False, haptic=lambda n: None,
+                                                                show=views.append))
     app = A.App(GameSession(seed=1), phone_factory=lambda: A.PhoneInput(InputConfig(), clock=lambda: now[0]))
     s = app.session
 
@@ -367,7 +369,7 @@ def test_app_with_phone(fake_app, monkeypatch):  # noqa: F811
     assert s.phase is Phase.AWASE
     assert s.world.rod.hand_angle - s.rest_angle == pytest.approx(0.7 * (0.5 - 0.04), abs=1e-3)
     frames(0.5, 0.8, cmds=[(1, "recast")])
-    assert s.round_no == 1 and not app.armed and "戻して" in app.phone.server.status
+    assert s.round_no == 1 and not app.armed and "戻して" in views[-1].text
     frames(0.2, 0.8, 0.3)
     frames(0.5, 0.3)
     assert app.armed and s.phase is Phase.FISHING

@@ -23,6 +23,7 @@ import collections
 import math
 import threading
 from bisect import bisect_right
+from dataclasses import dataclass
 
 from theawase.game.pointer import PointerRod
 
@@ -30,6 +31,17 @@ DISCONNECT = 0.6  # この時間 [s] 何も届かなければ切れたとみな�
 CLOCK_BUCKET, CLOCK_BUCKETS = 1.0, 10  # 時計の差は直近 10 s の最小値
 SLEW = 0.5  # 遅れを詰めるとき・延ばすときに、読み出しの時計を速める・遅くする割合の上限
 COMMANDS = ("recast", "rearm")
+
+
+@dataclass(frozen=True)
+class PhoneView:
+    """端末の画面に出す、ゲームのいまの状態。アタリ（魚の動き）は含めない。"""
+
+    phase: str = "none"  # none / arming / fishing / awase / result / paused / mouse
+    text: str = ""
+    outcome: str = ""  # 結果の種類（RoundResult.kind）
+    hits: int = 0
+    strikes: int = 0
 
 
 def rod_vector(alpha_deg: float, beta_deg: float) -> tuple[float, float, float]:
@@ -64,7 +76,16 @@ class PhoneStream:
         self._now = 0.0
 
     def push(self, now: float, sid: str, samples, cmds=(), rtt: float | None = None) -> dict | None:
-        """受信した標本 [番号, 端末の時刻 ms, α, β] を加える。
+        """ブラウザからの標本 [番号, 端末の時刻 ms, α, β] を加える。"""
+        return self.push_directions(now, sid, [(q, t * 1e-3, rod_vector(a, b)) for q, t, a, b in samples
+                                               if math.isfinite(a) and math.isfinite(b)], cmds, rtt)
+
+    def set_rtt(self, rtt: float) -> None:
+        if math.isfinite(rtt) and 0.0 <= rtt < 10.0:
+            self.rtt = rtt
+
+    def push_directions(self, now: float, sid: str, samples, cmds=(), rtt: float | None = None) -> dict | None:
+        """受信した標本 (番号, 端末の時刻 s, 竿の向き d) を加える。
 
         端末は受け取りが確かめられていない標本を重ねて送るので、番号で重複と追い越しを除く。
         別の端末が使っている間は None を返して受け付けない。
@@ -76,15 +97,14 @@ class PhoneStream:
                 self._sid = sid
                 self._clear()
             fresh = False
-            for seq, t_ms, a, b in samples:
-                t = t_ms * 1e-3
-                if seq <= self._seq or not all(map(math.isfinite, (t, a, b))):
+            for seq, t, d in samples:
+                if seq <= self._seq or not math.isfinite(t):
                     continue
                 self._seq = seq
                 if self._t and t <= self._t[-1]:
                     continue
                 self._t.append(t)
-                self._d.append(rod_vector(a, b))
+                self._d.append(d)
                 fresh = True
             if fresh:
                 self._last_recv = now
@@ -100,8 +120,8 @@ class PhoneStream:
                     self._cmd = cid
                     if name in COMMANDS:
                         self._cmds.append(name)
-            if rtt is not None and math.isfinite(rtt) and 0.0 <= rtt < 10.0:
-                self.rtt = rtt
+            if rtt is not None:
+                self.set_rtt(rtt)
             return {"ack": self._seq, "cmd": self._cmd}
 
     def take_commands(self) -> list[str]:

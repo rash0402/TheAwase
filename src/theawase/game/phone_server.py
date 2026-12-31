@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from theawase.game import tailscale
-from theawase.game.phone import PhoneStream
+from theawase.game.phone import PhoneStream, PhoneView
 
 log = logging.getLogger(__name__)
 STATE_DIR = Path.home() / ".theawase" / "phone"
@@ -150,6 +150,9 @@ def parse_payload(raw: bytes) -> dict:
 class PhoneServer:
     """別スレッドで動く HTTPS サーバ。受け取った標本を stream に入れ、status を端末の画面へ返す。"""
 
+    kind = "web"
+    dead = False
+
     def __init__(self, stream: PhoneStream, host: str | None = None, port: int = 8443, state_dir: Path = STATE_DIR,
                  clock=time.perf_counter, use_serve: bool = False):
         self.stream = stream
@@ -261,6 +264,12 @@ class PhoneServer:
         if self._serve is not None:
             return f"{self._serve.base}/{self._token}/"
         return f"https://{self.hosts[self.host_index]}:{self.port}/{self._token}/"
+
+    def show(self, view: PhoneView) -> None:
+        self.status = view.text
+
+    def haptic(self, name: str) -> None:
+        """iPhone のブラウザはページからの振動に対応していないので、何もしない。"""
 
     def next_host(self) -> None:
         """案内するアドレスを次の候補にする（Mac に複数のネットワークがあり、最初の候補では届かないとき）。"""
