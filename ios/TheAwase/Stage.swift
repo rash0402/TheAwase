@@ -36,6 +36,7 @@ struct StageFrame {
     var cameraX = 0.0
     var water = Stage.rest
     var ripples: [Ripple] = []
+    var settled = 0.0  // 結果が出た後、ウキの全体が収まる縮尺へ寄せる割合（0〜1）
     var landed: Double?  // 口掛かりからの時間 [s]
     var side = 1.0  // 魚を寄せる向き
 
@@ -80,6 +81,7 @@ struct StageFrame {
         if v.phase == TA_RESULT { target = min(target, Stage.rest) }
         if v.landed { target = Stage.landing }
         camera.water += (target - camera.water) * (1 - exp(-dt / (abs(target - Stage.rest) > 0.001 ? 0.08 : 0.4)))
+        settled = v.phase == TA_RESULT ? settled + (1 - settled) * (1 - exp(-dt / 0.25)) : 0
         cameraX = camera.x ?? v.top_x
         water = camera.water
     }
@@ -109,8 +111,15 @@ struct StagePainter {
 
     private var line: CGFloat { size.height * frame.water }
 
+    /// 合わせの間は実寸の比を変えない。結果の後だけ、立てた竿で高く出たウキが上の文字に掛からないように縮める
+    private var scale: Double {
+        let room = max(line - 130, 100), height = frame.top.y * Stage.scale
+        guard frame.landed == nil, height > room else { return Stage.scale }
+        return Stage.scale * (1 - frame.settled * (1 - room / height))
+    }
+
     private func at(_ x: Double, _ y: Double) -> CGPoint {
-        CGPoint(x: size.width / 2 + (x - frame.cameraX) * Stage.scale, y: line - y * Stage.scale)
+        CGPoint(x: size.width / 2 + (x - frame.cameraX) * scale, y: line - y * scale)
     }
 
     func draw(_ c: inout GraphicsContext) {
@@ -119,7 +128,7 @@ struct StagePainter {
         if let t = frame.landed {
             landing(c, t)
         } else {
-            float(c, dx: 0, dy: 0)
+            float(c, bottom: frame.bottom, top: frame.top)
         }
     }
 
@@ -146,7 +155,7 @@ struct StagePainter {
         for r in frame.ripples {
             let age = frame.time - r.start
             guard age > 0, age < 2 else { continue }
-            let radius = (0.004 + 0.06 * age) * Stage.scale
+            let radius = (0.004 + 0.06 * age) * scale
             let p = at(r.x, 0)
             let box = CGRect(x: p.x - radius, y: p.y - radius * 0.16, width: 2 * radius, height: radius * 0.32)
             c.stroke(Path(ellipseIn: box), with: .color(Color(red: 0.85, green: 0.92, blue: 0.90).opacity(0.55 * r.strength * (1 - age / 2))),
@@ -184,8 +193,7 @@ struct StagePainter {
         return out
     }
 
-    private func float(_ c: GraphicsContext, dx: Double, dy: Double) {
-        let bottom = CGPoint(x: frame.bottom.x + dx, y: frame.bottom.y + dy), top = CGPoint(x: frame.top.x + dx, y: frame.top.y + dy)
+    private func float(_ c: GraphicsContext, bottom: CGPoint, top: CGPoint) {
         let length = hypot(top.x - bottom.x, top.y - bottom.y)
         guard length > 0 else { return }
         let ax = (top.x - bottom.x) / length, ay = (top.y - bottom.y) / length
@@ -237,9 +245,15 @@ struct StagePainter {
         let run = min(t / 1.1, 1)
         var under = c
         under.opacity = 1 - min(max((t - 0.9) / 0.4, 0), 1)
-        // 水面のすぐ下を走らせる（深いと濁りで見えない）。左右は画面に収まる幅まで
-        let settle = min(t / 0.25, 1)
-        float(under, dx: frame.side * 0.025 * sin(run * .pi * 1.5), dy: (-0.008 - frame.top.y) * settle - 0.012 * sin(run * .pi))
+        // 水面のすぐ下を走らせる（深いと濁りで見えない）。左右は画面に収まる幅まで。
+        // 引かれるのは足の側なので、トップは進む向きと逆へ傾く。始まりは合わせた時の姿勢からつなぐ
+        let settle = min(t / 0.25, 1), turn = run * .pi * 1.5
+        let dx = frame.top.x - frame.bottom.x, dy = frame.top.y - frame.bottom.y
+        let lean = atan2(dx, dy) * (1 - settle) - frame.side * 0.45 * cos(turn) * settle
+        let top = CGPoint(x: frame.top.x + frame.side * 0.035 * sin(turn),
+                          y: frame.top.y + (-0.006 - frame.top.y) * settle - 0.010 * sin(run * .pi))
+        let length = hypot(dx, dy)
+        float(under, bottom: CGPoint(x: top.x - length * sin(lean), y: top.y - length * cos(lean)), top: top)
         let up = min(max((t - 1.1) / 0.6, 0), 1), ease = 1 - pow(1 - up, 3)
         guard up > 0 else { return }
         var fish = c
