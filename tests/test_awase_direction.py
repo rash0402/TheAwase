@@ -386,3 +386,17 @@ def test_hand_trajectories_down_sideways_and_up_together():
     for deg in (0, 30, 60):
         a = math.radians(deg)
         assert run(_hand_path((0, 0, 0), (0.15, 150 * math.sin(a), -150 * math.cos(a))), 1.0)[0], deg
+
+
+def test_fish_come_from_both_sides():
+    """寄る方位に偏りがない: 竿の側からも沖の側からも、釣り人の右からも左からも来る。"""
+    from theawase.core.world import World
+
+    near = right = 0
+    n = 40
+    for seed in range(n):
+        w = World(CoreParams().override({"sim": {"seed": seed}}))
+        d = w.fish[0].plane.point(w.fish[0].body.pos) - w.baits[1].pos
+        near += d[0] < 0.0
+        right += d[2] > 0.0
+    assert 10 <= near <= 30 and 10 <= right <= 30  # 二項分布 (40, 0.5) の約 ±3σ

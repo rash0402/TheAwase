@@ -125,6 +125,11 @@
       "unit": "rad",
       "status": "placeholder"
     },
+    "near_side_prob": {
+      "value": 0.5,
+      "unit": "-",
+      "status": "placeholder"
+    },
     "turn_spread": {
       "value": 0.7853981633974483,
       "unit": "rad",

@@ -26,7 +26,7 @@ enum {
 
 typedef struct {
     double t;
-    double top_x, top_y, bottom_x, bottom_y; /* ウキの両端 [m]。y は水面から上向き */
+    double top_x, top_y, bottom_x, bottom_y; /* ウキの両端 [m]。釣り人から見て x は右、y は水面から上向き */
     double marks;                            /* 水面に出ている目盛り */
     double rod_lift, rod_yaw;                /* 竿を構えから立てた量・左右の振り [rad] */
     TAPhase phase;

@@ -31,6 +31,7 @@ fish:
   home_spread: {value: 0.15, unit: m, status: placeholder}
   home_offset: {value: [0.5, -0.15], unit: m, status: ext}
   yaw_spread: {value: 1.5707963267948966, unit: rad, status: placeholder}
+  near_side_prob: {value: 0.5, unit: '-', status: placeholder}
   turn_spread: {value: 0.7853981633974483, unit: rad, status: placeholder}
   turn_rate: {value: 1.0, unit: rad/s, status: placeholder}
   track_gain: {value: 4.0, unit: 1/s, status: placeholder}

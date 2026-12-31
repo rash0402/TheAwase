@@ -117,9 +117,9 @@ TAView ta_view(const TAGame* g) {
     const Snap& n = s.snap();
     TAView v{};
     v.t = n.t;
-    v.top_x = n.top.x;
+    v.top_x = n.top.z;  // 釣り人の目から見る（沖と手前は奥行きなので、左右には出ない）
     v.top_y = n.top.y;
-    v.bottom_x = n.bottom.x;
+    v.bottom_x = n.bottom.z;
     v.bottom_y = n.bottom.y;
     v.marks = n.marks;
     v.rod_lift = s.rod_lift();

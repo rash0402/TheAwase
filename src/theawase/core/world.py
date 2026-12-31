@@ -265,13 +265,15 @@ class World:
         if with_fish:
             lower = self.baits[1]
             home_rng = np.random.default_rng([p.sim.seed, 0x40AE])
+            side_rng = np.random.default_rng([p.sim.seed, 0x51DE])  # 竿の側・沖の側のどちらから寄るか（別の乱数列）
             for i in range(p.fish.count):
                 child = np.random.default_rng(self.rng.integers(2**63))
                 fish = Fish(f"fish{i}", p)
                 fish.brain = brain_factory(fish, child) if brain_factory else HeraBrain(
                     p.behavior, p.hold, child, water_temp=p.env.water_temp, caution_extra=self.mood_in.caution_extra)
                 fish.rng = child
-                fish.home = lower.pos[:2] + np.array(p.fish.home_offset) + np.array([0.0, -0.05 * i + self.mood_in.rise])
+                side = -1.0 if side_rng.random() < p.fish.near_side_prob else 1.0
+                fish.home = lower.pos[:2] + np.array(p.fish.home_offset) * np.array([side, 1.0]) + np.array([0.0, -0.05 * i + self.mood_in.rise])
                 if i > 0 and p.fish.home_spread > 0.0:  # 2 尾目からは待機位置を散らす（寄りの密度の軸, fish.count）
                     ang, rad = home_rng.uniform(0.0, 2.0 * math.pi), p.fish.home_spread * math.sqrt(home_rng.uniform())
                     fish.home = fish.home + rad * np.array([math.cos(ang), math.sin(ang)])

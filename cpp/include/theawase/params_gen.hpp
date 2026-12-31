@@ -56,6 +56,7 @@ struct FishParams {
     double home_spread = 0.15;
     std::array<double, 2> home_offset{{0.5, -0.15}};
     double yaw_spread = 1.5707963267948966;
+    double near_side_prob = 0.5;
     double turn_spread = 0.7853981633974483;
     double turn_rate = 1.0;
     double track_gain = 4.0;
@@ -80,6 +81,7 @@ template <class F> void visit(FishParams& p, F&& f) {
     f("home_spread", p.home_spread, "m");
     f("home_offset", p.home_offset, "m");
     f("yaw_spread", p.yaw_spread, "rad");
+    f("near_side_prob", p.near_side_prob, "-");
     f("turn_spread", p.turn_spread, "rad");
     f("turn_rate", p.turn_rate, "rad/s");
     f("track_gain", p.track_gain, "1/s");

@@ -194,11 +194,14 @@ struct StagePainter {
     }
 
     private func float(_ c: GraphicsContext, bottom: CGPoint, top: CGPoint) {
-        let length = hypot(top.x - bottom.x, top.y - bottom.y)
-        guard length > 0 else { return }
+        // 沖や手前へ傾いたウキは、奥行きの分だけ短く見える（ax, ay は長さ 1 とは限らない）
+        let length = frame.float.segments.reduce(0) { $0 + $1.length }
+        let seen = hypot(top.x - bottom.x, top.y - bottom.y)
+        guard length > 0, seen > 0 else { return }
+        let nx = -(top.y - bottom.y) / seen, ny = (top.x - bottom.x) / seen  // 太さの向き
         let ax = (top.x - bottom.x) / length, ay = (top.y - bottom.y) / length
         func point(_ s: Double, _ r: Double, _ flip: Double) -> CGPoint {
-            at(bottom.x + ax * s - ay * r, (bottom.y + ay * s + ax * r) * flip)
+            at(bottom.x + ax * s + nx * r, (bottom.y + ay * s + ny * r) * flip)
         }
         func shape(_ p: Piece, _ a: Double, _ b: Double, wide: Double, flip: Double = 1) -> Path {
             let k = 1 / max(p.to - p.from, 1e-9)
@@ -249,11 +252,11 @@ struct StagePainter {
         // 引かれるのは足の側なので、トップは進む向きと逆へ傾く。始まりは合わせた時の姿勢からつなぐ
         let settle = min(t / 0.25, 1), turn = run * .pi * 1.5
         let dx = frame.top.x - frame.bottom.x, dy = frame.top.y - frame.bottom.y
-        let lean = atan2(dx, dy) * (1 - settle) - frame.side * 0.45 * cos(turn) * settle
+        let lean = -frame.side * 0.45 * cos(turn) * settle, length = frame.float.segments.reduce(0) { $0 + $1.length }
         let top = CGPoint(x: frame.top.x + frame.side * 0.035 * sin(turn),
                           y: frame.top.y + (-0.006 - frame.top.y) * settle - 0.010 * sin(run * .pi))
-        let length = hypot(dx, dy)
-        float(under, bottom: CGPoint(x: top.x - length * sin(lean), y: top.y - length * cos(lean)), top: top)
+        let ax = dx * (1 - settle) + length * sin(lean) * settle, ay = dy * (1 - settle) + length * cos(lean) * settle
+        float(under, bottom: CGPoint(x: top.x - ax, y: top.y - ay), top: top)
         let up = min(max((t - 1.1) / 0.6, 0), 1), ease = 1 - pow(1 - up, 3)
         guard up > 0 else { return }
         var fish = c

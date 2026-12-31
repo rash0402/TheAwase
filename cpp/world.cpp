@@ -101,6 +101,7 @@ World::World(const CoreParams& params_, FishMood mood, bool with_fish, bool cast
     if (with_fish) {
         const V3 lower = baits[1].pos;
         Rng home_rng(std::vector<uint64_t>{seed, 0x40AE});
+        Rng side_rng(std::vector<uint64_t>{seed, 0x51DE});
         for (int i = 0; i < int(p.fish.count); ++i) {
             auto f = std::make_unique<Fish>();
             f->name = "fish" + std::to_string(i);
@@ -108,7 +109,8 @@ World::World(const CoreParams& params_, FishMood mood, bool with_fish, bool cast
             f->body = FishBody(p.fish, env);
             f->suction = Suction(p.suction, p.hold, p.expel);
             f->brain = HeraBrain(p.behavior, p.hold, &f->rng, env.water_temp, mood.caution_extra);
-            f->home = lower.xy() + V2{p.fish.home_offset[0], p.fish.home_offset[1]} + V2{0.0, -0.05 * i + mood.rise};
+            const double side = side_rng.random() < p.fish.near_side_prob ? -1.0 : 1.0;
+            f->home = lower.xy() + V2{side * p.fish.home_offset[0], p.fish.home_offset[1]} + V2{0.0, -0.05 * i + mood.rise};
             if (i > 0 && p.fish.home_spread > 0.0) {
                 double ang = home_rng.uniform(0.0, 2.0 * kPi), rad = p.fish.home_spread * std::sqrt(home_rng.random());
                 f->home += V2{std::cos(ang), std::sin(ang)} * rad;

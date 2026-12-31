@@ -28,7 +28,7 @@ struct ReplayPlayer: View {
                     .overlay(alignment: .topTrailing) { Tag(clock(t)) }
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                 WaterCanvas(scene: scene, home: replay.scenes[0].baits[1].pos)
-                    .overlay(alignment: .topLeading) { Tag("水中") }
+                    .overlay(alignment: .topLeading) { Tag("水中（横から。左が竿、右が沖）") }
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                     .frame(height: 200)
                 Trace(replay: replay, time: t) { seek($0) }
