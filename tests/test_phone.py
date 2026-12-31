@@ -196,7 +196,7 @@ def server(tmp_path):
 
 
 def test_server_serves_page_and_takes_samples_over_tls(server, tmp_path):
-    ctx = ssl.create_default_context(cafile=str(tmp_path / "phone" / "127.0.0.1.crt"))  # 名前と期限も検査される
+    ctx = ssl.create_default_context(cafile=str(tmp_path / "phone" / "server.crt"))  # 名前と期限も検査される
     c = http.client.HTTPSConnection("127.0.0.1", server.port, context=ctx, timeout=5)
     path = server.url.split(str(server.port))[1]
 
@@ -217,12 +217,67 @@ def test_server_serves_page_and_takes_samples_over_tls(server, tmp_path):
         assert req("POST", path + "s", bad)[0] == 400, bad
     assert req("GET", "/")[0] == 404
     assert req("POST", "/wrong/s", "{}")[0] == 404
-    assert (tmp_path / "phone" / "127.0.0.1.key").stat().st_mode & 0o077 == 0
+    assert (tmp_path / "phone" / "server.key").stat().st_mode & 0o077 == 0
     # 証明書と合言葉は使い回す
     from theawase.game.phone_server import ensure_certificate, ensure_token
-    before = (tmp_path / "phone" / "127.0.0.1.crt").read_bytes()
-    assert ensure_certificate("127.0.0.1", tmp_path / "phone")[0].read_bytes() == before
+    before = (tmp_path / "phone" / "server.crt").read_bytes()
+    assert ensure_certificate(["127.0.0.1"], tmp_path / "phone")[0].read_bytes() == before
     assert ensure_token(tmp_path / "phone") in server.url
+    # アドレスが変われば作り直す
+    assert ensure_certificate(["127.0.0.1", "10.0.0.2"], tmp_path / "phone")[0].read_bytes() != before
+
+
+def test_server_reports_how_far_the_phone_got(server):
+    """止まった場所が分かるように段階を進める。放置された接続や http:// で後の接続が止まらない。"""
+    import socket
+    import time
+
+    addr = ("127.0.0.1", server.port)
+    path = server.url.split(str(server.port))[1]
+
+    def until(stage):
+        t = time.time() + 5
+        while server.stage != stage and time.time() < t:
+            time.sleep(0.01)
+        assert server.stage == stage
+
+    assert server.stage == "none"
+    idle = [socket.create_connection(addr) for _ in range(10)]
+    idle[0].send(b"\x16\x03\x01")  # 握手の途中で黙る
+    until("tcp")
+    with socket.create_connection(addr, timeout=5) as c:
+        c.sendall(f"GET {path} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+        assert f"Location: {server.url}".encode() in c.recv(1000)
+    ctx = ssl._create_unverified_context()
+    c = http.client.HTTPSConnection(*addr, context=ctx, timeout=5)
+    c.request("GET", path)
+    c.getresponse().read()
+    until("page")
+    for g, want in (("open", "open"), ("ask", "ask"), ("bogus", "ask"), ("none", "ask")):
+        c.request("POST", path + "s", json.dumps({"id": "x", "s": [], "g": g}))
+        assert c.getresponse().read()
+        assert server.stage == want
+    for k in idle:
+        k.close()
+
+
+def test_wifi_address_is_preferred_over_vpn():
+    from theawase.game.phone_server import pick_addresses
+
+    mac = """lo0: flags=8049<UP,LOOPBACK> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP,BROADCAST> mtu 1500
+\tinet6 fe80::1%en0 prefixlen 64
+\tinet 192.168.1.23 netmask 0xffffff00 broadcast 192.168.1.255
+en5: flags=8863<UP> mtu 1500
+\tinet 169.254.7.7 netmask 0xffff0000
+bridge100: flags=8a63<UP> mtu 1500
+\tinet 192.168.2.1 netmask 0xffffff00
+utun4: flags=8051<UP,POINTOPOINT> mtu 1380
+\tinet 10.8.0.2 --> 10.8.0.1 netmask 0xffffffff
+"""
+    assert pick_addresses(mac, "10.8.0.2") == ["192.168.1.23", "192.168.2.1", "10.8.0.2"]
+    assert pick_addresses("", None) == ["127.0.0.1"]
 
 
 # ---------------------------------------------------------------- App との接続（描画は代用品）
@@ -238,7 +293,7 @@ def test_app_with_phone(fake_app, monkeypatch):  # noqa: F811
 
     A, pg, _ = fake_app
     now, k = [100.0], [0]
-    monkeypatch.setattr(PS, "PhoneServer", lambda *a, **kw: NS(status="", url="https://x/"))
+    monkeypatch.setattr(PS, "PhoneServer", lambda *a, **kw: NS(status="", url="https://x/", stage="none", hosts=["x"], host_index=0))
     app = A.App(GameSession(seed=1), phone_factory=lambda: A.PhoneInput(InputConfig(), clock=lambda: now[0]))
     s = app.session
 

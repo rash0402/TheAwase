@@ -21,22 +21,23 @@
 </head>
 <body>
 <div id="tip">↑ こちらを画面の方へ向け、竿のように持つ</div>
-<div id="msg">「はじめる」を押し、
-動作と方向へのアクセスを
-許可してください</div>
+<div id="msg">Mac との接続を確かめています</div>
 <div id="net"></div>
-<button id="start" class="main">はじめる</button>
+<button id="start" class="main" hidden>はじめる</button>
 <button id="rearm" hidden>長押し: この高さで構え直す<i></i></button>
 <button id="cast" hidden>長押し: 回収して打ち返す<i></i></button>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const sid = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
-let seq = 0, pending = [], cmds = [], cmdId = 0, inflight = 0, rtt = null, lastSend = 0, lastOk = 0, started = 0, lastEvent = 0;
+let seq = 0, pending = [], cmds = [], cmdId = 0, inflight = 0, rtt = null, lastSend = 0, lastOk = 0, started = 0, lastEvent = 0, stage = "open", lastError = "";
+const other = /CriOS|FxiOS|EdgiOS/.test(navigator.userAgent) ? "\nだめなら、同じアドレスを Safari で開いてください" : "";
+window.addEventListener("error", (e) => { $("msg").textContent = "ページの不具合: " + e.message; });
 
 function onOrientation(e) {
   if (e.alpha === null || e.beta === null) return;
   lastEvent = performance.now();
+  stage = "ready";
   pending.push([seq++, e.timeStamp, e.alpha, e.beta]);
   if (pending.length > 60) pending.splice(0, pending.length - 60);
   send();
@@ -49,16 +50,17 @@ async function send() {
   const t0 = lastSend = performance.now();
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 1500);
   try {
-    const r = await fetch("s", { method: "POST", signal: ctl.signal, body: JSON.stringify({ id: sid, s: pending, c: cmds, r: rtt }) });
-    if (r.status === 409) { $("msg").textContent = "別の iPhone が操作中です"; return; }
+    const r = await fetch("s", { method: "POST", signal: ctl.signal, body: JSON.stringify({ id: sid, s: pending, c: cmds, r: rtt, g: stage }) });
+    if (r.status === 409) { $("msg").textContent = "別の iPhone が操作中です"; return false; }
     if (!r.ok) throw new Error(r.status);
     const m = await r.json(), dt = performance.now() - t0;
     rtt = rtt === null ? dt : 0.9 * rtt + 0.1 * dt;
     lastOk = performance.now();
     pending = pending.filter((s) => s[0] > m.ack);
     cmds = cmds.filter((c) => c[0] > m.cmd);
-    $("msg").textContent = m.msg;
-  } catch (e) { /* 次の標本で送り直す */ } finally { clearTimeout(timer); inflight--; }
+    if (stage === "ready") $("msg").textContent = m.msg;
+    return true;
+  } catch (e) { lastError = e.name; return false; /* 次の標本で送り直す */ } finally { clearTimeout(timer); inflight--; }
 }
 
 let lock = null;
@@ -66,13 +68,28 @@ async function keepAwake() {
   try { lock = await navigator.wakeLock.request("screen"); } catch (e) { /* 使えなければ画面の自動ロックに任せる */ }
 }
 
+// 傾きを読む前に、送信が Mac に届くことを確かめる
+async function hello() {
+  for (let i = 0; !await send(); i++) {
+    if (i >= 1) $("msg").textContent = "ページは開けましたが、Mac へ送れません（" + lastError + "）。\n続けて試しています" + other;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  $("msg").textContent = "Mac とつながりました。\n「はじめる」を押し、\n動作と方向へのアクセスを\n許可してください";
+  $("start").hidden = false;
+}
+hello();
+
 $("start").onclick = async () => {
   const D = window.DeviceOrientationEvent;
   if (!D) { $("msg").textContent = "このブラウザでは傾きを読めません"; return; }
   if (D.requestPermission) {
     let ok = "";
+    const wait = setTimeout(() => { $("msg").textContent = "許可の窓を待っています。\n出てこなければページを開き直してください" + other; }, 4000);
+    stage = "ask"; send();
     try { ok = await D.requestPermission(); } catch (e) { ok = String(e); }
+    clearTimeout(wait);
     if (ok !== "granted") {
+      stage = "denied"; send();
       $("msg").textContent = "傾きの利用が許可されていません。\nSafari を終了して開き直し、\n「許可」を選んでください";
       return;
     }
@@ -85,7 +102,10 @@ $("start").onclick = async () => {
   setInterval(() => {
     const now = performance.now();
     $("net").textContent = rtt === null ? "" : "通信の往復 " + Math.round(rtt) + " ms";
-    if (now - Math.max(lastEvent, started) > 2000) $("msg").textContent = "傾きが届きません。\nページを読み込み直してください";
+    if (now - Math.max(lastEvent, started) > 2000) {
+      stage = "silent"; send();
+      $("msg").textContent = "傾きが届きません。\nページを開き直してください" + other;
+    }
     else if (now - Math.max(lastOk, started) > 2000) $("msg").textContent = "Mac につながりません。\nゲームが動いているか、\n同じ Wi-Fi かを確かめてください";
   }, 500);
 };

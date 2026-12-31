@@ -81,8 +81,19 @@ PHONE_HELP_LINES = [
     "Tab: 水中ビュー　O: 全体図　P: 一時停止",
     "C: マウスで操作　F: 全画面　H: 説明　Esc: 終了",
 ]
+# 接続の段階（phone_server.STAGES）ごとに、いまの状態と次にすること
+PHONE_STAGE = {
+    "none": ("iPhone からまだ何も届いていません", "下の手順 1 から。届かないときは README の「つながらないとき」"),
+    "tcp": ("iPhone は Mac に届いています（ページはまだ）", "警告を越えて進む。進めなければ Safari で開く"),
+    "page": ("ページは送りましたが、返事がありません", "このまま変わらなければ Safari で開く"),
+    "open": ("iPhone とつながりました", "iPhone で「はじめる」を押してください"),
+    "ask": ("傾きの許可を待っています", "許可の窓が出なければ Safari で開く"),
+    "denied": ("傾きの利用が許可されていません", "Safari を終了して開き直し、「許可」を選ぶ"),
+    "silent": ("許可されましたが、傾きが届きません", "iPhone のページを開き直す。だめなら Safari で開く"),
+    "ready": ("接続が切れました", "iPhone の画面を確かめてください"),
+}
 PHONE_STEPS = [
-    "1. iPhone を Mac と同じ Wi-Fi につなぎ、カメラで QR を読む",
+    "1. 同じ Wi-Fi で、カメラで QR を読む（または Safari に入力）",
     "2. 警告が出たら「詳細を表示」→「このWebサイトを閲覧」",
     "3. 「はじめる」を押し、動作と方向へのアクセスを許可",
     "4. 上端を画面へ向けて、竿のように持って止める",
@@ -317,6 +328,9 @@ class App:
                 self._recast()
             elif k == pygame.K_c:
                 self.toggle_phone()
+            elif k == pygame.K_n and self.phone_waiting:
+                self.phone.server.next_host()
+                self._qr = None
             elif k == pygame.K_p:
                 self.set_paused(not self.paused)
             elif k in (pygame.K_UP, pygame.K_DOWN):
@@ -499,22 +513,27 @@ class App:
     def _draw_phone_guide(self, scr) -> None:
         """iPhone がつながるまでの案内（QR とアドレス、手順）。"""
         fv = self.float_view.rect
-        url = self.phone.server.url
+        server = self.phone.server
+        url = server.url
+        state, todo = PHONE_STAGE[server.stage]
         if self._qr is None:
             self._qr = qr_surface(url)
-        w, h = 448, 400
+        w, h = 448, 440
         x = max(fv.centerx - w // 2, fv.left + 180)  # 左の縦バーに重ねない
         box = pygame.Rect(x, fv.centery - h // 2 + 30, w, h)
         panel = pygame.Surface(box.size, pygame.SRCALPHA)
         panel.fill((10, 16, 20, 235))
         scr.blit(panel, box)
-        text(scr, "iPhone を待っています", (box.centerx, box.top + 24), 20, TEXT, anchor="center")
-        y = box.top + 46
+        text(scr, state, (box.centerx, box.top + 22), 18, TEXT, anchor="center")
+        text(scr, todo, (box.centerx, box.top + 46), 13, (240, 215, 150), anchor="center")
+        y = box.top + 62
         if self._qr is not None:
             scr.blit(self._qr, (box.centerx - self._qr.get_width() // 2, y))
             y += self._qr.get_height()
         text(scr, url, (box.centerx, y + 16), 15, (240, 215, 150), anchor="center")
-        for i, ln in enumerate(PHONE_STEPS + ["C でマウスの操作に戻る"]):
+        n = len(server.hosts)
+        last = "C でマウスの操作に戻る" + (f"　N で別のアドレス（{server.host_index + 1}/{n}）" if n > 1 else "")
+        for i, ln in enumerate(PHONE_STEPS + [last]):
             text(scr, ln, (box.left + 24, y + 36 + 22 * i), 13, TEXT if i < len(PHONE_STEPS) else SUBTEXT)
 
     # ------------------------------------------------------------------

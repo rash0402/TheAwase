@@ -8,9 +8,11 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import math
+import re
 import secrets
 import shutil
 import socket
@@ -30,42 +32,82 @@ MAX_BODY = 32 * 1024
 CERT_DAYS = 800  # Apple は 825 日を超えるサーバ証明書を受け付けない
 
 
-def lan_address() -> str:
-    """この Mac の LAN 側の IPv4 アドレス（経路を引くだけで、何も送らない）。"""
+STAGES = ("none", "tcp", "page", "open", "ask", "denied", "silent", "ready")  # 接続がどこまで進んだか
+
+
+def _route_address() -> str | None:
+    """外へ出る経路に使われる IPv4 アドレス（経路を引くだけで、何も送らない）。VPN があるとその側になる。"""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         try:
             s.connect(("192.0.2.1", 9))
             return s.getsockname()[0]
         except OSError:
-            return "127.0.0.1"
+            return None
 
 
-def ensure_certificate(host: str, state_dir: Path = STATE_DIR) -> tuple[Path, Path]:
-    """host 用の自己署名証明書（証明書, 秘密鍵）。なければ・期限が近ければ openssl で作る。"""
+def pick_addresses(ifconfig: str, route: str | None) -> list[str]:
+    """ifconfig の出力から、iPhone が届きそうな順に並べた IPv4 アドレス。
+
+    Wi-Fi・有線（en*）と、Mac 側で共有したネットワーク（bridge*）の私設アドレスを先にし、VPN（utun など）は最後に回す。
+    """
+    found: list[tuple[int, str]] = []
+    name = ""
+    for line in ifconfig.splitlines():
+        if m := re.match(r"(\S+?):\s", line):
+            name = m[1]
+        elif m := re.match(r"\s+inet (?:addr:)?(\d+\.\d+\.\d+\.\d+)", line):
+            ip = ipaddress.ip_address(m[1])
+            if ip.is_loopback or ip.is_link_local:
+                continue
+            tunnel = re.match(r"utun|tun|tap|ppp|ipsec|wg|docker|veth|vmnet", name) is not None
+            local = re.match(r"en|eth|wl", name) is not None
+            found.append((4 * tunnel + 2 * (not local) + (m[1] != route), m[1]))
+    out = [a for _, a in sorted(found, key=lambda f: f[0])]
+    if route and route not in out:
+        out.append(route)
+    return list(dict.fromkeys(out)) or ["127.0.0.1"]
+
+
+def lan_addresses() -> list[str]:
+    exe = shutil.which("ifconfig") or "/sbin/ifconfig"
+    try:
+        out = subprocess.run([exe], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    return pick_addresses(out, _route_address())
+
+
+def ensure_certificate(hosts: list[str], state_dir: Path = STATE_DIR) -> tuple[Path, Path]:
+    """hosts をすべて含む自己署名証明書（証明書, 秘密鍵）。なければ・アドレスが変わったら・期限が近ければ作る。"""
     state_dir.mkdir(parents=True, exist_ok=True)
     state_dir.chmod(0o700)
-    cert, key = state_dir / f"{host}.crt", state_dir / f"{host}.key"
-    if cert.exists() and key.exists() and time.time() - cert.stat().st_mtime < (CERT_DAYS - 30) * 86400:
+    cert, key, names = state_dir / "server.crt", state_dir / "server.key", state_dir / "server.hosts"
+    if cert.exists() and key.exists() and names.exists() and set(hosts) <= set(names.read_text().split()) \
+            and time.time() - cert.stat().st_mtime < (CERT_DAYS - 30) * 86400:
         return cert, key
     exe = shutil.which("openssl")
     if exe is None:
         raise RuntimeError("openssl が見つからないので、iPhone 用の証明書を作れません")
-    try:
-        socket.inet_aton(host)
-        san = f"IP:{host}"
-    except OSError:
-        san = f"DNS:{host}"
+
+    def san(h: str) -> str:
+        try:
+            return f"IP:{ipaddress.ip_address(h)}"
+        except ValueError:
+            return f"DNS:{h}"
+
     conf = state_dir / "openssl.cnf"
     conf.write_text(
         "[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n"
-        f"[dn]\nCN=TheAwase\n[ext]\nsubjectAltName={san}\nextendedKeyUsage=serverAuth\n"
+        f"[dn]\nCN=TheAwase\n[ext]\nsubjectAltName={','.join(map(san, hosts))}\nextendedKeyUsage=serverAuth\n"
         "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n", encoding="utf-8")
     key.touch(mode=0o600)
+    names.unlink(missing_ok=True)
     r = subprocess.run([exe, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", str(CERT_DAYS),
                         "-config", str(conf), "-keyout", str(key), "-out", str(cert)], capture_output=True, text=True)
     if r.returncode != 0:
         cert.unlink(missing_ok=True)
         raise RuntimeError(f"iPhone 用の証明書を作れません: {r.stderr.strip()[-300:]}")
+    names.write_text("\n".join(hosts))
     return cert, key
 
 
@@ -93,7 +135,8 @@ def parse_payload(raw: bytes) -> dict:
         raise ValueError(f"形式が違います: {exc}") from None
     if not all(math.isfinite(v) for s in samples for v in s[1:]):
         raise ValueError("有限でない値があります")
-    return {"sid": sid, "samples": samples, "cmds": cmds, "rtt": rtt}
+    stage = m.get("g")
+    return {"stage": stage if stage in STAGES[3:] else None, "sid": sid, "samples": samples, "cmds": cmds, "rtt": rtt}
 
 
 class PhoneServer:
@@ -103,8 +146,10 @@ class PhoneServer:
                  clock=time.perf_counter):
         self.stream = stream
         self.status = ""  # 端末に出す 1 行（画面のスレッドが書き換える）
-        host = host or lan_address()
-        cert, key = ensure_certificate(host, state_dir)
+        self.hosts = [host] if host else lan_addresses()
+        self.host_index = 0
+        self.stage = "none"
+        cert, key = ensure_certificate(self.hosts, state_dir)
         token = ensure_token(state_dir)
         page = PAGE.read_bytes()
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -127,6 +172,7 @@ class PhoneServer:
 
             def do_GET(self):
                 if self.path.split("?")[0] == f"/{token}/":
+                    outer._reached("page")
                     self._reply(200, page, "text/html; charset=utf-8")
                 else:
                     self._reply(404)
@@ -141,11 +187,15 @@ class PhoneServer:
                     self.close_connection = True  # 読まずに断った本文を次の要求と取り違えない
                     return self._reply(404)
                 try:
-                    res = outer.stream.push(now, **parse_payload(self.rfile.read(n)))
+                    m = parse_payload(self.rfile.read(n))
+                    stage = m.pop("stage")
+                    res = outer.stream.push(now, **m)
                 except ValueError:
                     return self._reply(400)
                 if res is None:
                     return self._reply(409)
+                if stage:
+                    outer.stage = stage
                 res["msg"] = outer.status
                 self._reply(200, json.dumps(res, ensure_ascii=False).encode(), "application/json")
 
@@ -158,7 +208,21 @@ class PhoneServer:
             def get_request(self):
                 sock, addr = super().get_request()
                 # 握手は接続ごとのスレッドで行う（途中で黙った相手に受付を止められない）
-                return ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
+                return sock, addr
+
+            def finish_request(self, request, client_address):
+                outer._reached("tcp")
+                request.settimeout(10)
+                if request.recv(1, socket.MSG_PEEK) != b"\x16":  # TLS の握手でない = http:// で開いた
+                    return self._to_https(request)
+                with ctx.wrap_socket(request, server_side=True) as tls:
+                    super().finish_request(tls, client_address)
+
+            def _to_https(self, request) -> None:
+                line = request.recv(4096).split(b"\r\n")[0].split()
+                if len(line) == 3 and line[1] == f"/{token}/".encode():
+                    request.sendall(f"HTTP/1.1 302 Found\r\nLocation: {outer.url}\r\nContent-Length: 0\r\n"
+                                    "Connection: close\r\n\r\n".encode())
 
             def handle_error(self, request, client_address):
                 log.debug("iPhone との接続で例外", exc_info=True)  # 証明書の警告中の切断など、ふだんから起きる
@@ -172,8 +236,21 @@ class PhoneServer:
         else:
             raise RuntimeError(f"ポート {port}〜{port + 9} を開けません: {err}")
         self.port = self._httpd.server_address[1]
-        self.url = f"https://{host}:{self.port}/{token}/"
+        self._token = token
         threading.Thread(target=self._httpd.serve_forever, name="phone-server", daemon=True).start()
+
+    @property
+    def url(self) -> str:
+        return f"https://{self.hosts[self.host_index]}:{self.port}/{self._token}/"
+
+    def next_host(self) -> None:
+        """案内するアドレスを次の候補にする（Mac に複数のネットワークがあり、最初の候補では届かないとき）。"""
+        self.host_index = (self.host_index + 1) % len(self.hosts)
+
+    def _reached(self, stage: str) -> None:
+        """接続の段階を進める。先の段階まで進んでいれば戻さない（ページを開き直したときだけ page に戻す）。"""
+        if stage == "page" or STAGES.index(stage) > STAGES.index(self.stage):
+            self.stage = stage
 
     def close(self) -> None:
         self._httpd.shutdown()
