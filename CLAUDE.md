@@ -48,6 +48,14 @@ theawase-sim --seconds 30   # ヘッドレス実行
 - 差し替え点: 行動層（`World(brain_factory=...)`）、口内・フッキング（`mouth_factory=...`）、吸い込み（`Fish(suction=...)`）。
 - `snapshot()` は描画用の読み取り専用データ。描画側は物理状態を書き換えない。
 
+### iPhone 完結アプリ（`ios/TheAwase`）
+
+- 計算部分は `cpp/`（C++17、依存なし）。`core/` と `game/session.py`・`replay.py` の移植で、式・乱数を引く順番まで Python 版に合わせてある。
+  **Python 版の物理や判定を変えたら、`cpp/` の同じ所も変える**。`tests/test_cpp_core.py` が、同じ種の合わせ・結果の文・振り返りを見比べる（C++ のコンパイラがなければ飛ばす）。
+- 構造体とアプリの設定（`params_gen.hpp`・`game_gen.hpp`・`physics.json`・`game.json`）は `python tools/gen_cpp_params.py` で作る。直接書き換えない。
+- `theawase_c.h` が Swift への窓口。魚とエサの様子は、結果が決まるまで渡さない。
+- 振動・振り返りの画面・部品は、竿アプリ（`ios/TheAwaseRod`）のファイルをそのまま使う。
+
 ## コーディング規約
 
 - **操作の設定**: マウス感度・アワセ検出・活性バーの初期値など物理でない値は `params/game.yaml`（`game/config.py`）。テストがコードの既定値との一致を検査する。未知の節・項目やありえない値は読み込み時に項目名つきのエラーにする（物理側は `params.py` の `_POSITIVE`）。

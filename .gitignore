@@ -70,6 +70,7 @@ xcuserdata/
 
 # アプリのアイコンと画面の見本は管理する
 !ios/TheAwaseRod/Assets.xcassets/**/*.png
+!ios/TheAwase/Assets.xcassets/**/*.png
 !docs/screenshots/ios/*.png
 # 署名のチーム番号など自分だけの設定
 ios/Config/Local.xcconfig
