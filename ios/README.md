@@ -1,3 +1,8 @@
+# iPhone アプリ
+
+- **TheAwase**（`TheAwase.xcodeproj`）: iPhone だけで遊ぶアプリ。[使い方](#iphone-だけで遊ぶアプリtheawase)
+- **TheAwase 竿**（`TheAwaseRod.xcodeproj`）: iPhone を竿にして Mac で遊ぶアプリ。すぐ下から
+
 # TheAwase 竿（iPhone アプリ）
 
 iPhone を竿にして、Mac の TheAwase を操作するアプリです。Bluetooth でつながるので、Wi-Fi もペアリングも要りません。
@@ -114,3 +119,26 @@ cd ~/local/project_workspace/TheAwase
 | 振動を強さでなくリズムで分ける | 振動の 3 要素のうち、リズムの識別率が最も高い（96.7%。[Brown ほか, 2006](https://core.ac.uk/download/1393792.pdf)。腕に付けた振動子での値で、iPhone での値ではない） | 文献 |
 | 短い振動を、原因の動作にひもづける | [Apple の設計指針](https://developer.apple.com/design/human-interface-guidelines/playing-haptics) | 公式指針 |
 | 空振りは何も返さない、すっぽ抜けは重みが消える、糸切れは乾いた 2 連 | 出典なし。竿に掛かる荷重の変化からの推測で、実釣の感覚との照合が要る | 推測 |
+
+# iPhone だけで遊ぶアプリ（TheAwase）
+
+Mac もインターネットも要りません。入れ方は竿アプリの手順 1・2 と同じで、開くファイルが `ios/TheAwase.xcodeproj` に、TARGETS が **TheAwase** に変わります。
+竿アプリとは別のアプリとして並びます。無料の Apple ID では、こちらも 7 日で開けなくなります。
+
+1. ウキの画面を見やすい角度で iPhone を持ち、0.3 秒ほど止めると構えになる。
+2. 合わせは、画面を見たまま上端を手前へ素早く起こす。設定で「指で払う」（画面に指を置いて構え、上へ払う）に変えられる。
+3. 結果が出たら、振り返るか、打ち返す。アタリは振動でも画面でも知らせない。水中が見えるのは結果の後の振り返りだけ。
+
+## 数値を変える
+
+「ファイル」アプリの **このiPhone内 → TheAwase** に `physics.json`（物理）か `game.json`（操作）を置くと、書いた項目だけが上書きされます。
+項目と単位は同じ場所の `既定値/` を見てください。もとの値は `params/default.yaml` と `params/game.yaml` で、変えたら `python tools/gen_cpp_params.py` で作り直します。
+
+## 作り
+
+- `../cpp/`: 物理とゲーム進行の C++ 版。Python 版（`src/theawase/`）と同じ式・同じ順番で計算する。どちらかを変えたら、もう一方も直して `pytest tests/test_cpp_core.py` で見比べる。
+- `TheAwase/Game.swift`: 画面の更新ごとに物理を進め、姿勢を読む。`Stage.swift`: ウキと水面の絵。`GameScreen.swift`: 画面と設定。
+- 振動・振り返りの画面は `TheAwaseRod/` のファイルを共用する。
+- 起動時に `--demo` を付けると自動で 1 投し、実時間比（`PERF`）と結果（`RESULT`）を標準出力に書く。
+
+「上端を手前へ起こす」を既定にしたのは、画面を見続けたまま手首で動かせるという推測からで、文献や実機での比較による根拠はまだありません。
