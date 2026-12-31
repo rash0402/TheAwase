@@ -280,6 +280,56 @@ utun4: flags=8051<UP,POINTOPOINT> mtu 1380
     assert pick_addresses("", None) == ["127.0.0.1"]
 
 
+STATUS = {"BackendState": "Running", "CertDomains": ["mac.tail1.ts.net"],
+          "Self": {"TailscaleIPs": ["100.101.1.2", "fd7a::1"], "DNSName": "mac.tail1.ts.net."},
+          "Peer": {"k": {"OS": "iOS", "Online": True}}}
+
+
+def test_tailscale_address_comes_first_when_the_phone_is_on_the_tailnet():
+    from theawase.game.phone_server import pick_addresses
+    from theawase.game.tailscale import is_tailscale_address, parse_status
+
+    mac = """en0: flags=1
+\tinet 192.168.1.23 netmask 0xffffff00
+utun4: flags=1
+\tinet 100.101.1.2 --> 100.101.1.2 netmask 0xffffffff
+"""
+    net = parse_status("ts", json.dumps(STATUS))
+    assert (net.address, net.name, net.https, net.phone_online) == ("100.101.1.2", "mac.tail1.ts.net", True, True)
+    assert pick_addresses(mac, "192.168.1.23", net) == ["100.101.1.2", "192.168.1.23"]
+    off = parse_status("ts", json.dumps({**STATUS, "Peer": None, "CertDomains": None}))
+    assert not off.https and pick_addresses(mac, "192.168.1.23", off) == ["192.168.1.23", "100.101.1.2"]
+    for bad in ("", "[]", "{}", json.dumps({**STATUS, "BackendState": "Stopped"})):
+        assert parse_status("ts", bad) is None
+    assert is_tailscale_address("100.101.1.2") and is_tailscale_address("mac.tail1.ts.net")
+    assert not is_tailscale_address("100.1.1.2") and not is_tailscale_address("192.168.1.2")
+
+
+def test_tailscale_serve_runs_only_while_the_game_runs(tmp_path, monkeypatch):
+    """tailscale コマンドの代用品で、中継の開始・終了・失敗・HTTPS が無効のときの案内を確かめる。"""
+    from theawase.game import tailscale as T
+    from theawase.game.phone_server import PhoneServer
+
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl がない")
+    cli, args = tmp_path / "ts", tmp_path / "args"
+    cli.write_text(f'#!/bin/sh\necho "$@" > {args}\nexec sleep 60\n')
+    cli.chmod(0o755)
+    net = T.Tailnet(str(cli), "100.101.1.2", "mac.tail1.ts.net", True, True)
+    monkeypatch.setattr(T, "find", lambda: net)
+    srv = PhoneServer(PhoneStream(), None, 18453, tmp_path / "p", use_serve=True)
+    assert args.read_text().split() == ["serve", "--https=10443", f"https+insecure://127.0.0.1:{srv.port}"]
+    assert srv.url.startswith("https://mac.tail1.ts.net:10443/") and srv._serve._proc.poll() is None
+    srv.close()
+    assert srv._serve._proc.poll() is not None
+    cli.write_text("#!/bin/sh\necho denied; exit 1\n")
+    with pytest.raises(RuntimeError, match="denied"):
+        T.Serve(net, 1)
+    net.https = False
+    with pytest.raises(RuntimeError, match="Enable HTTPS"):
+        T.Serve(net, 1)
+
+
 # ---------------------------------------------------------------- App との接続（描画は代用品）
 from test_game_session import fake_app  # noqa: E402,F401
 

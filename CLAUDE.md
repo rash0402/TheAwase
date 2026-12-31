@@ -9,7 +9,7 @@ v0.2.0 で旧 Pygame 版を破棄し、描画から分離した**物理コア**�
 ゲーム画面は `src/theawase/game/`（pygame-ce）。コアの `Snapshot` を読んで描画し、竿の仰角と左右の振り（マウス上下・左右、`App.rod_input`）を入力として渡す。
 魚の絵は `assets/fish/` の切り抜き画像（`game/fishart.py` の `PhotoHeraArtist`、作り直しは `tools/cut_fish_sprites.py`）。
 マウス → 竿角の対応（構え: 手が止まったところを基準にし、構えた後は置き直さない。一時停止）は `game/pointer.py`（描画非依存）。
-iPhone を竿にする操作（C キー・`--phone`）は `game/phone.py`（姿勢 → 竿角、通信の揺らぎのならし。描画・通信に非依存）と `game/phone_server.py`（自己署名の HTTPS でページ `phone_page.html` を配り、POST で受け取る。iOS の Safari は自己署名では WebSocket を拒む）。
+iPhone を竿にする操作（C キー・`--phone`）は `game/phone.py`（姿勢 → 竿角、通信の揺らぎのならし。描画・通信に非依存）と `game/phone_server.py`（自己署名の HTTPS でページ `phone_page.html` を配り、POST で受け取る。iOS の Safari は自己署名では WebSocket を拒む）。Tailscale のアドレスの検出と中継は `game/tailscale.py`。
 入力系を直すときは `test_hand_trajectories_down_sideways_and_up_together` と `test_phone_trajectories_down_sideways_and_up` を回す。
 ゲーム側に正解タイミングの窓やゲージは持たない（結果は `classify_awase` で物理イベントから決める）。
 

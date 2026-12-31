@@ -38,6 +38,7 @@ from theawase.game.config import InputConfig, load_game_config
 from theawase.game.phone import PhoneRod, PhoneStream
 from theawase.game.pointer import PointerRod
 from theawase.game.session import GameSession, Phase, SessionConfig
+from theawase.game.tailscale import is_tailscale_address
 
 
 def build_label() -> str:
@@ -144,13 +145,13 @@ class DemoBot:
 class PhoneInput:
     """iPhone の操作一式: 受信サーバ・標本の読み出し・竿の角度。"""
 
-    def __init__(self, cfg: InputConfig, host: str | None = None, clock=time.perf_counter):
+    def __init__(self, cfg: InputConfig, host: str | None = None, clock=time.perf_counter, use_serve: bool = False):
         from theawase.game.phone_server import PhoneServer
 
         self.clock = clock
         self.stream = PhoneStream(cfg.phone_delay)
         self.rod = PhoneRod(cfg.phone_gain, cfg.phone_band)
-        self.server = PhoneServer(self.stream, host, int(cfg.phone_port), clock=clock)
+        self.server = PhoneServer(self.stream, host, int(cfg.phone_port), clock=clock, use_serve=use_serve)
         self.connected = False
 
     def poll(self, dt: float) -> list[str]:
@@ -533,7 +534,10 @@ class App:
         text(scr, url, (box.centerx, y + 16), 15, (240, 215, 150), anchor="center")
         n = len(server.hosts)
         last = "C でマウスの操作に戻る" + (f"　N で別のアドレス（{server.host_index + 1}/{n}）" if n > 1 else "")
-        for i, ln in enumerate(PHONE_STEPS + [last]):
+        steps = list(PHONE_STEPS)
+        if is_tailscale_address(server.hosts[server.host_index]):
+            steps[0] = "1. iPhone の Tailscale をつなぎ、QR を読む（または Safari に入力）"
+        for i, ln in enumerate(steps + [last]):
             text(scr, ln, (box.left + 24, y + 36 + 22 * i), 13, TEXT if i < len(PHONE_STEPS) else SUBTEXT)
 
     # ------------------------------------------------------------------
@@ -583,6 +587,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rest-band", type=float, default=None, help="竿掛けの遊び: 構えた高さから上下この px までは竿が動かない。設定ファイルより優先")
     ap.add_argument("--phone", action="store_true", help="iPhone を竿にする操作で起動（ゲーム中は C キーで切り替え）")
     ap.add_argument("--phone-host", default=None, help="iPhone から見たこの Mac のアドレス（VPN などで自動の判定が外れるとき）")
+    ap.add_argument("--phone-tailscale", action="store_true", help="Tailscale の正規の証明書で iPhone とつなぐ（警告が出ない。この Mac の名前が証明書の公開台帳に載る）")
     ap.add_argument("--phone-gain", type=float, default=None, help="iPhone を 1 rad 傾けたときに竿が立つ角度 [rad]。設定ファイルより優先")
     # 動作確認用
     ap.add_argument("--demo", action="store_true", help=argparse.SUPPRESS)
@@ -610,14 +615,16 @@ def main(argv: list[str] | None = None) -> int:
               rest_band=a.rest_band if a.rest_band is not None else inp.rest_band,
               yaw_sensitivity=inp.yaw_sensitivity, yaw_band=inp.yaw_band,
               show_overview=inp.show_overview or a.overview,
-              phone_factory=lambda: PhoneInput(inp, a.phone_host))
-    if a.phone:
+              phone_factory=lambda: PhoneInput(inp, a.phone_host, use_serve=a.phone_tailscale))
+    if a.phone or a.phone_tailscale:
         app.toggle_phone()
     OverviewView.show_particles = UnderwaterView.show_particles = inp.show_particles
     try:
         app.run(max_frames=a.frames, screenshot=a.screenshot, demo=DemoBot() if a.demo else None,
                 fixed_dt=a.fixed_dt, screenshot_at=a.screenshot_at)
     finally:
+        if app.phone is not None:
+            app.phone.server.close()
         pygame.quit()
     return 0
 

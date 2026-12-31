@@ -23,6 +23,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from theawase.game import tailscale
 from theawase.game.phone import PhoneStream
 
 log = logging.getLogger(__name__)
@@ -45,10 +46,12 @@ def _route_address() -> str | None:
             return None
 
 
-def pick_addresses(ifconfig: str, route: str | None) -> list[str]:
+def pick_addresses(ifconfig: str, route: str | None, net: tailscale.Tailnet | None = None) -> list[str]:
     """ifconfig の出力から、iPhone が届きそうな順に並べた IPv4 アドレス。
 
     Wi-Fi・有線（en*）と、Mac 側で共有したネットワーク（bridge*）の私設アドレスを先にし、VPN（utun など）は最後に回す。
+    Tailscale のアドレスは、iPhone が同じ tailnet に接続中なら先頭（Wi-Fi が端末どうしの通信を止めていても届く）、
+    そうでなければ LAN の次。
     """
     found: list[tuple[int, str]] = []
     name = ""
@@ -61,20 +64,25 @@ def pick_addresses(ifconfig: str, route: str | None) -> list[str]:
                 continue
             tunnel = re.match(r"utun|tun|tap|ppp|ipsec|wg|docker|veth|vmnet", name) is not None
             local = re.match(r"en|eth|wl", name) is not None
+            if tailscale.is_tailscale_address(m[1]):
+                found.append((3, m[1]))
+                continue
             found.append((4 * tunnel + 2 * (not local) + (m[1] != route), m[1]))
     out = [a for _, a in sorted(found, key=lambda f: f[0])]
     if route and route not in out:
         out.append(route)
+    if net is not None and (net.phone_online or net.address not in out):
+        out = [net.address] + out if net.phone_online else out + [net.address]
     return list(dict.fromkeys(out)) or ["127.0.0.1"]
 
 
-def lan_addresses() -> list[str]:
+def lan_addresses(net: tailscale.Tailnet | None = None) -> list[str]:
     exe = shutil.which("ifconfig") or "/sbin/ifconfig"
     try:
         out = subprocess.run([exe], capture_output=True, text=True, timeout=3).stdout
     except (OSError, subprocess.SubprocessError):
         out = ""
-    return pick_addresses(out, _route_address())
+    return pick_addresses(out, _route_address(), net)
 
 
 def ensure_certificate(hosts: list[str], state_dir: Path = STATE_DIR) -> tuple[Path, Path]:
@@ -143,10 +151,11 @@ class PhoneServer:
     """別スレッドで動く HTTPS サーバ。受け取った標本を stream に入れ、status を端末の画面へ返す。"""
 
     def __init__(self, stream: PhoneStream, host: str | None = None, port: int = 8443, state_dir: Path = STATE_DIR,
-                 clock=time.perf_counter):
+                 clock=time.perf_counter, use_serve: bool = False):
         self.stream = stream
         self.status = ""  # 端末に出す 1 行（画面のスレッドが書き換える）
-        self.hosts = [host] if host else lan_addresses()
+        net = tailscale.find() if use_serve or host is None else None
+        self.hosts = [host] if host else lan_addresses(net)
         self.host_index = 0
         self.stage = "none"
         cert, key = ensure_certificate(self.hosts, state_dir)
@@ -237,10 +246,20 @@ class PhoneServer:
             raise RuntimeError(f"ポート {port}〜{port + 9} を開けません: {err}")
         self.port = self._httpd.server_address[1]
         self._token = token
+        self._serve = None
+        if use_serve:
+            try:
+                self._serve = tailscale.Serve(net, self.port)
+            except (RuntimeError, OSError):
+                self._httpd.server_close()
+                raise
+            self.hosts = [self._serve.base.removeprefix("https://").split(":")[0]]
         threading.Thread(target=self._httpd.serve_forever, name="phone-server", daemon=True).start()
 
     @property
     def url(self) -> str:
+        if self._serve is not None:
+            return f"{self._serve.base}/{self._token}/"
         return f"https://{self.hosts[self.host_index]}:{self.port}/{self._token}/"
 
     def next_host(self) -> None:
@@ -253,5 +272,7 @@ class PhoneServer:
             self.stage = stage
 
     def close(self) -> None:
+        if self._serve is not None:
+            self._serve.close()
         self._httpd.shutdown()
         self._httpd.server_close()

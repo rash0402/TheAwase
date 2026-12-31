@@ -70,6 +70,7 @@ main を更新した後に初めて使うときは、QR コード用の部品を
 - つながらないとき: ゲームの待ち画面の一番上に、どこまで届いたかが出ます。
   - 「まだ何も届いていません」: Chrome など Safari 以外で開いたなら、iPhone の「設定」→「プライバシーとセキュリティ」→「ローカルネットワーク」でそのアプリを許可します。Mac の「システム設定」→「ネットワーク」→「ファイアウォール」が Python の着信を止めていないかも確かめます。大学や公衆の Wi-Fi は端末どうしの通信を止めていることがあるので、iPhone のインターネット共有に Mac をつなぐ方法も試してください。Mac に複数のネットワークや VPN があるときは、N キーで別のアドレスの QR に切り替えるか、`--phone-host` で指定します。
   - それ以外で止まるとき: 画面に出たアドレスを Safari に入力して開いてください（QR はいつものブラウザで開くため、Chrome を既定にしていると Chrome で開きます）。
+- Tailscale: Mac と iPhone が同じ tailnet に接続中なら、自動で Tailscale のアドレスを QR に出します（端末どうしの通信を止めている Wi-Fi でも届きます）。証明書の警告もなくしたいときは `theawase --phone-tailscale` で起動します。Tailscale 管理画面の DNS で「Enable HTTPS」を済ませておく必要があり、この Mac の名前（`….ts.net`）が証明書の公開台帳に載ります。
 - 証明書とアドレスの合言葉は `~/.theawase/phone/` に作ります。消せば作り直します。
 
 ## 構成
@@ -93,6 +94,7 @@ src/theawase/game/
   pointer.py     マウスの位置から竿の角度（構えの基準、一時停止と再開）。描画非依存
   phone.py       iPhone の姿勢から竿の角度（座標系、通信の揺らぎのならし、構え）。描画・通信に非依存
   phone_server.py  iPhone の Safari にページ（phone_page.html）を配り、姿勢を受け取る HTTPS サーバ
+  tailscale.py   Tailscale のアドレスの検出と、正規の証明書での中継（tailscale serve）
   render.py      描画: ウキの視点・全体図・水中ビュー
   app.py         メインループと操作（エントリーポイント theawase）
   fonts.py       日本語フォントの検索（THEAWASE_FONT で指定も可）
