@@ -30,7 +30,8 @@ theawase                       # 起動（python -m theawase.game でも可）
 | Tab | 水中ビューの表示／非表示（隠すとウキだけで勝負する本番） |
 | Space（または R） | 回収して打ち返し（毎回新しいエサが付く） |
 | P | 一時停止／再開（別のウィンドウへ移ると自動で止まる） |
-| C | iPhone を竿にする操作とマウスを切り替え |
+| B | iPhone の専用アプリ（Bluetooth、振動つき）とマウスを切り替え |
+| C | iPhone のブラウザで操作する方式とマウスを切り替え |
 | O | 全体図の表示／非表示（既定は非表示） |
 | F | フルスクリーン |
 | H | 操作説明の表示切り替え |
@@ -52,9 +53,14 @@ theawase --rest-band 20              # 竿掛けの遊び（この px までの�
 theawase --seed 42                   # 魚の行動の乱数を固定
 ```
 
-### iPhone を竿にする
+### iPhone を竿にする（専用アプリ、振動つき）
 
-iPhone の傾きで竿を操作できます。アプリは要らず、Safari でページを開くだけです。
+`theawase --phone-app`（またはゲーム中に B）で、専用の iPhone アプリと Bluetooth でつなぎます。合わせた瞬間と釣れたときに iPhone が振動します。
+アプリの入れ方と遊び方は [ios/README.md](ios/README.md) にあります。
+
+### iPhone を竿にする（ブラウザ）
+
+アプリを入れずに、Safari でページを開いて iPhone の傾きで竿を操作する方式です。振動はありません。
 main を更新した後に初めて使うときは、QR コード用の部品を入れるため `pip install -e .` をもう一度実行してください。
 
 1. Mac で `theawase --phone` で起動する（またはゲーム中に C）。macOS が着信接続の許可を尋ねたら許可する。
@@ -94,6 +100,7 @@ src/theawase/game/
   pointer.py     マウスの位置から竿の角度（構えの基準、一時停止と再開）。描画非依存
   phone.py       iPhone の姿勢から竿の角度（座標系、通信の揺らぎのならし、構え）。描画・通信に非依存
   phone_server.py  iPhone の Safari にページ（phone_page.html）を配り、姿勢を受け取る HTTPS サーバ
+  phone_ble.py   専用の iPhone アプリ（ios/）との Bluetooth。別プロセスで受け、振動の合図を送る
   tailscale.py   Tailscale のアドレスの検出と、正規の証明書での中継（tailscale serve）
   render.py      描画: ウキの視点・全体図・水中ビュー
   app.py         メインループと操作（エントリーポイント theawase）

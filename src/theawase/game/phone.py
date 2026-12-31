@@ -64,7 +64,16 @@ class PhoneStream:
         self._now = 0.0
 
     def push(self, now: float, sid: str, samples, cmds=(), rtt: float | None = None) -> dict | None:
-        """受信した標本 [番号, 端末の時刻 ms, α, β] を加える。
+        """ブラウザからの標本 [番号, 端末の時刻 ms, α, β] を加える。"""
+        return self.push_directions(now, sid, [(q, t * 1e-3, rod_vector(a, b)) for q, t, a, b in samples
+                                               if math.isfinite(a) and math.isfinite(b)], cmds, rtt)
+
+    def set_rtt(self, rtt: float) -> None:
+        if math.isfinite(rtt) and 0.0 <= rtt < 10.0:
+            self.rtt = rtt
+
+    def push_directions(self, now: float, sid: str, samples, cmds=(), rtt: float | None = None) -> dict | None:
+        """受信した標本 (番号, 端末の時刻 s, 竿の向き d) を加える。
 
         端末は受け取りが確かめられていない標本を重ねて送るので、番号で重複と追い越しを除く。
         別の端末が使っている間は None を返して受け付けない。
@@ -76,15 +85,14 @@ class PhoneStream:
                 self._sid = sid
                 self._clear()
             fresh = False
-            for seq, t_ms, a, b in samples:
-                t = t_ms * 1e-3
-                if seq <= self._seq or not all(map(math.isfinite, (t, a, b))):
+            for seq, t, d in samples:
+                if seq <= self._seq or not math.isfinite(t):
                     continue
                 self._seq = seq
                 if self._t and t <= self._t[-1]:
                     continue
                 self._t.append(t)
-                self._d.append(rod_vector(a, b))
+                self._d.append(d)
                 fresh = True
             if fresh:
                 self._last_recv = now
@@ -100,8 +108,8 @@ class PhoneStream:
                     self._cmd = cid
                     if name in COMMANDS:
                         self._cmds.append(name)
-            if rtt is not None and math.isfinite(rtt) and 0.0 <= rtt < 10.0:
-                self.rtt = rtt
+            if rtt is not None:
+                self.set_rtt(rtt)
             return {"ack": self._seq, "cmd": self._cmd}
 
     def take_commands(self) -> list[str]:

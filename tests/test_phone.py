@@ -343,7 +343,8 @@ def test_app_with_phone(fake_app, monkeypatch):  # noqa: F811
 
     A, pg, _ = fake_app
     now, k = [100.0], [0]
-    monkeypatch.setattr(PS, "PhoneServer", lambda *a, **kw: NS(status="", url="https://x/", stage="none", hosts=["x"], host_index=0))
+    monkeypatch.setattr(PS, "PhoneServer", lambda *a, **kw: NS(status="", url="https://x/", stage="none", hosts=["x"], host_index=0,
+                                                                kind="web", dead=False, haptic=lambda n: None))
     app = A.App(GameSession(seed=1), phone_factory=lambda: A.PhoneInput(InputConfig(), clock=lambda: now[0]))
     s = app.session
 

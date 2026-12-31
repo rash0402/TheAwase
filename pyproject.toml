@@ -17,6 +17,7 @@ dependencies = [
     "pyyaml>=6.0",
     "pygame-ce>=2.4.0",
     "segno>=1.5",
+    "bleak>=3.0; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]
