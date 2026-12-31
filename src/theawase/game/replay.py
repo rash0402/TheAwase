@@ -6,7 +6,7 @@
     見出し  版, 魚の数, コマ数, 合わせの時刻 [ms]（なければ 0xFFFF）,
             ウキの足・胴の長さ・1 目盛り [0.1 mm], 胴の半径 [0.1 mm]
     コマ    時刻 [ms], ウキの上端と下端, オモリ, 目盛り × 100,
-            エサ 2 つ（位置, 直径 [0.1 mm], 状態）, 魚ごとに（口, 体の中心, 口の開き [0.2 mm]）
+            エサ 2 つ（ハリの位置, 直径 [0.1 mm], 状態）, 魚ごとに（口, 体の中心, 口の開き [0.2 mm]）
 位置は (x, y)。単位は 0.2 mm、x は最初のコマのウキの上端から、y は水面から上向き。
 """
 
@@ -32,6 +32,20 @@ FISH = struct.Struct("<4hB")
 
 def _q(v: float) -> int:
     return min(max(round(v / UNIT), -32767), 32767)
+
+
+def hook_position(b, fish: list) -> tuple:
+    """ハリを描く位置。口の中・口掛かりで、ハリの目が口の外に出ているときは口先にする。
+
+    物理の位置（BaitSnapshot.pos）はハリスを結ぶ「目」で、ハリ先ではない。合わせで張ると、ハリ先が唇に残ったまま
+    目だけが口の外へ 1 cm ほど引き出される（軸 8 mm と唇の伸び）。そのまま描くと、ハリが口から外れたように見える。
+    """
+    if b.state in ("in_mouth", "hooked"):
+        for f in fish:
+            if f.name == b.holder:
+                ahead = sum((e - m) * (m - c) for e, m, c in zip(b.pos3, f.mouth3, f.pos3))
+                return f.mouth3 if ahead > 0 else b.pos
+    return b.pos
 
 
 def _u8(v: float) -> int:
@@ -81,7 +95,7 @@ class ReplayRecorder:
             marks = min(max(round(a.float_exposure_marks * 100), -32767), 32767)
             out.append(FRAME.pack(ms(a.t), *xy(a.float_top), *xy(a.float_bottom), *xy(a.sinker), marks))
             for b in a.baits[:2]:
-                out.append(BAIT.pack(*xy(b.pos), _u8(b.bait_diameter * 1e4), BAIT_STATES[b.state]))
+                out.append(BAIT.pack(*xy(hook_position(b, a.fish)), _u8(b.bait_diameter * 1e4), BAIT_STATES[b.state]))
             for f in a.fish:
                 out.append(FISH.pack(*xy(f.mouth3), *xy(f.pos3), _u8(f.gape / UNIT)))
         return b"".join(out)

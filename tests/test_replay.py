@@ -57,6 +57,19 @@ def test_only_after_the_result_and_only_the_last_seconds():
     assert rec.encode(s) is None
 
 
+def test_hook_is_drawn_at_the_lip_while_it_holds():
+    """物理の位置はハリの目。張って口の外へ出ても、掛かっている間は口先に描く。外れたハリと口の奥のハリは動かさない。"""
+    fish = [NS(name="f", mouth3=(1.0, -1.0, 0.0), pos3=(1.17, -1.03, 0.0))]
+    at = lambda x, state, holder="f": R.hook_position(NS(pos=(x, -0.99), pos3=(x, -0.99, 0.0), state=state, holder=holder), fish)[:2]
+    assert at(0.99, "hooked") == at(0.99, "in_mouth") == (1.0, -1.0)
+    assert at(1.02, "hooked") == (1.02, -0.99)
+    assert at(0.99, "free", None) == at(0.99, "foul") == (0.99, -0.99)
+    # 実際の 1 投（見本）の最後のコマ: 口掛かりで、ハリは口先にある
+    last = read((IOS / "tools" / "replay_sample.bin").read_bytes())[3][-1]
+    x, y, _, state = R.BAIT.unpack_from(last, R.FRAME.size + R.BAIT.size)
+    assert state == R.BAIT_STATES["hooked"] and (x, y) == R.FISH.unpack_from(last, R.FRAME.size + 2 * R.BAIT.size)[:2]
+
+
 def test_app_sends_the_replay_once_after_the_result():
     from theawase.game.app import App
 
