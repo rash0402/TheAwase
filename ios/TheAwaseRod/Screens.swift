@@ -62,6 +62,16 @@ enum Ink {
     static let paper = Color(red: 0.93, green: 0.92, blue: 0.86)
     static let gold = Color(red: 0.94, green: 0.84, blue: 0.59)
 
+    /// 文字の大きさ。iPhone では設定の文字サイズに従う。Mac で画面を画像にするときは iPhone の標準の大きさにする
+    static func text(_ style: Font.TextStyle) -> Font {
+        #if os(macOS)
+        let sizes: [Font.TextStyle: CGFloat] = [.headline: 17, .callout: 16, .subheadline: 15, .footnote: 13, .caption: 12, .caption2: 11]
+        return .system(size: sizes[style] ?? 17, weight: style == .headline ? .semibold : .regular)
+        #else
+        return .system(style)
+        #endif
+    }
+
     static func mincho(_ size: CGFloat) -> Font { .custom("HiraMinProN-W6", size: size) }
 }
 
@@ -110,6 +120,11 @@ struct RodScreen: View {
         GeometryReader { g in
             VStack(spacing: 0) {
                 Shaft().frame(height: g.size.height * 0.09)
+                    .overlay(alignment: .leading) {
+                        if showsTip {
+                            Text("竿先を\nMac の画面へ").font(Ink.text(.footnote)).fixedSize().offset(x: 26)
+                        }
+                    }
                 Spacer(minLength: 8)
                 message
                 Spacer(minLength: 8)
@@ -122,7 +137,7 @@ struct RodScreen: View {
             }
             .frame(width: g.size.width, height: g.size.height)
         }
-        .opacity(quiet ? 0.45 : 1)
+        .opacity(quiet ? 0.6 : 1)
         .background(LinearGradient(colors: quiet ? [Ink.deep, Ink.deep] : [Ink.water, Ink.deep],
                                    startPoint: .top, endPoint: .bottom))
         .animation(.easeOut(duration: 0.25), value: quiet)
@@ -163,7 +178,7 @@ struct RodScreen: View {
                 Headline(firstLine, note: rest, color: state.outcome == .hooked ? Ink.gold : Ink.paper)
                 if state.strikes > 0 || state.hits > 0 {
                     Text("釣果 \(state.hits) 枚　合わせ \(state.strikes) 回")
-                        .font(.footnote)
+                        .font(Ink.text(.footnote))
                         .foregroundStyle(Ink.paper.opacity(0.7))
                 }
             }
@@ -181,6 +196,11 @@ struct RodScreen: View {
     private var rest: String {
         let parts = state.text.split(separator: "\n", maxSplits: 1)
         return parts.count > 1 ? String(parts[1]) : ""
+    }
+
+    /// 持つ向きが決まる前だけ、上端が竿先だと示す
+    private var showsTip: Bool {
+        state.link == .waiting || state.link == .connected && state.phase == .arming
     }
 
     private var gripCaption: String {
@@ -205,7 +225,7 @@ struct RodScreen: View {
                 // 届くまでの間も場所を空けておき、打ち返しの位置を動かさない
                 Button { reviewing = true } label: {
                     Text("振り返る")
-                        .font(.headline)
+                        .font(Ink.text(.headline))
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .background(Ink.paper.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
                         .contentShape(Rectangle())
@@ -247,7 +267,7 @@ struct Headline: View {
                 .foregroundStyle(color)
             if !note.isEmpty {
                 Text(note)
-                    .font(.callout)
+                    .font(Ink.text(.callout))
                     .lineSpacing(4)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Ink.paper.opacity(0.85))
@@ -302,7 +322,7 @@ struct Grip: View {
             }
             if !caption.isEmpty {
                 Text(caption)
-                    .font(.callout.weight(.medium))
+                    .font(Ink.text(.callout).weight(.medium))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
                     .background(Ink.deep.opacity(0.75), in: Capsule())
@@ -347,11 +367,11 @@ struct FeelPanel: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack {
-                Text("手応えを試す").font(.footnote).foregroundStyle(Ink.paper.opacity(0.75))
+                Text("手応えを試す").font(Ink.text(.footnote)).foregroundStyle(Ink.paper.opacity(0.75))
                 Spacer()
                 Button { hapticsOn.toggle() } label: {
                     Text(hapticsOn ? "振動 入" : "振動 切")
-                        .font(.footnote.weight(.medium))
+                        .font(Ink.text(.footnote).weight(.medium))
                         .foregroundStyle(hapticsOn ? Ink.gold : Ink.paper.opacity(0.75))
                         .frame(minWidth: 72, minHeight: 44, alignment: .trailing)
                         .contentShape(Rectangle())
@@ -363,7 +383,7 @@ struct FeelPanel: View {
                     ForEach(kinds[(row * 3)..<(row * 3 + 3)], id: \.0) { name, kind in
                         Button { play(kind) } label: {
                             Text(name)
-                                .font(.subheadline)
+                                .font(Ink.text(.subheadline))
                                 .frame(maxWidth: .infinity, minHeight: 44)
                                 .background(Ink.paper.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
                         }
@@ -384,7 +404,7 @@ struct PadLabel: View {
 
     var body: some View {
         Text(title)
-            .font(.headline)
+            .font(Ink.text(.headline))
             .foregroundStyle(prominent ? Ink.deep : Ink.paper)
             .frame(maxWidth: .infinity, minHeight: prominent ? 84 : 64)
             .background(alignment: .leading) {

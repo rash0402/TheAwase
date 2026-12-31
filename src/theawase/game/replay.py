@@ -18,7 +18,7 @@ import struct
 from theawase.game.session import GameSession, Phase
 
 VERSION = 1
-BEFORE = 4.0  # 合わせの何秒前から見せるか [s]
+BEFORE = 2.5  # 合わせの何秒前から見せるか [s]
 RATE = 30.0  # コマの数 [1/s]
 UNIT = 2e-4  # 位置の単位 [m]
 NO_AWASE = 0xFFFF

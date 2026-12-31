@@ -27,11 +27,10 @@ struct ReplayPlayer: View {
                     .overlay(alignment: .topLeading) { Tag(String(format: "トップ %.1f 目盛り", scene.marks)) }
                     .overlay(alignment: .topTrailing) { Tag(clock(t)) }
                     .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .layoutPriority(1)
                 WaterCanvas(scene: scene, home: replay.scenes[0].baits[1].pos)
                     .overlay(alignment: .topLeading) { Tag("水中") }
                     .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .frame(maxHeight: 200)
+                    .frame(height: 200)
                 Trace(replay: replay, time: t) { seek($0) }
                     .frame(height: 104)
                 HStack(spacing: 10) {
@@ -73,7 +72,7 @@ struct ReplayPlayer: View {
     private func key(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.subheadline.weight(.medium))
+                .font(Ink.text(.subheadline).weight(.medium))
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(Ink.paper.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                 .contentShape(Rectangle())
@@ -88,7 +87,7 @@ private struct Tag: View {
 
     var body: some View {
         Text(text)
-            .font(.caption.monospacedDigit())
+            .font(Ink.text(.caption).monospacedDigit())
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(Ink.deep.opacity(0.7), in: Capsule())
@@ -123,11 +122,14 @@ struct FloatCanvas: View {
 
     var body: some View {
         Canvas { c, size in
-            // 高さに 20 cm を入れ、水面はふだん下から 1/4
-            let scale = size.height / 0.20
+            // 高さに 20 cm を入れ、水面はふだん下から 1/4。合わせでウキが引き込まれたら、水面を上げながら引いて、
+            // 水面とウキの両方を枠に残す
+            let sunk = max(-scene.top.y, 0)
+            let surface = 0.75 - 0.60 * min(sunk / 0.15, 1)  // 水面の高さ（枠の上からの割合）
+            let height = max(0.20, (sunk + 0.05) / (1 - surface), (scene.top.y + 0.01) / surface)
+            let scale = size.height / height
             let lens = Lens(size: size, scale: scale, center: CGPoint(
-                x: follow(home.x, scene.top.x, room: size.width / scale * 0.38),
-                y: follow(0.05, scene.top.y, room: 0.08)))
+                x: follow(home.x, scene.top.x, room: size.width / scale * 0.38), y: (surface - 0.5) * height))
             let all = CGRect(origin: .zero, size: size)
             let line = lens(.zero).y
             c.fill(Path(all), with: .linearGradient(
@@ -136,8 +138,8 @@ struct FloatCanvas: View {
             draw(&c, lens)
             // 水はウキの上から重ねるので、沈んだ所は水の色にかすむ
             c.fill(Path(CGRect(x: 0, y: line, width: size.width, height: max(size.height - line, 0))), with: .linearGradient(
-                Gradient(colors: [Color(red: 0.08, green: 0.20, blue: 0.18).opacity(0.60), Ink.deep.opacity(0.96)]),
-                startPoint: CGPoint(x: 0, y: line), endPoint: CGPoint(x: 0, y: line + 0.10 * scale)))
+                Gradient(colors: [Color(red: 0.08, green: 0.20, blue: 0.18).opacity(0.45), Ink.deep.opacity(0.80)]),
+                startPoint: CGPoint(x: 0, y: line), endPoint: CGPoint(x: 0, y: line + 0.35 * scale)))
             c.fill(Path(CGRect(x: 0, y: line - 0.75, width: size.width, height: 1.5)), with: .color(Ink.paper.opacity(0.55)))
         }
         .accessibilityLabel(String(format: "ウキのトップは %.1f 目盛り", scene.marks))
@@ -248,11 +250,12 @@ private struct Trace: View {
     let replay: Replay
     let time: Double
     let seek: (Double) -> Void
+    private static let inset: CGFloat = 6  // 端でもつまみが欠けない余白
 
     var body: some View {
         GeometryReader { g in
             Canvas { c, size in
-                let x = { (t: Double) in CGFloat(t / replay.duration) * size.width }
+                let x = { (t: Double) in Self.inset + CGFloat(t / replay.duration) * (size.width - 2 * Self.inset) }
                 // 上に「口の中」「合わせ」の文字の行を取り、その下に線を描く
                 let box = CGRect(x: 0, y: 34, width: size.width, height: size.height - 40)
                 for r in replay.inMouth {
@@ -274,11 +277,13 @@ private struct Trace: View {
                     c.fill(Path(CGRect(x: x(a) - 1, y: 32, width: 2, height: size.height - 32)), with: .color(Color(red: 1, green: 0.45, blue: 0.35)))
                     label("合わせ", at: x(a), y: 24, Color(red: 1, green: 0.55, blue: 0.45), &c, size)
                 }
-                c.fill(Path(CGRect(x: x(time) - 0.75, y: 16, width: 1.5, height: size.height - 16)), with: .color(.white))
+                c.fill(Path(CGRect(x: x(time) - 0.75, y: 34, width: 1.5, height: size.height - 34)), with: .color(.white))
                 c.fill(Path(ellipseIn: CGRect(x: x(time) - 5, y: size.height - 10, width: 10, height: 10)), with: .color(.white))
             }
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { seek(Double($0.location.x / g.size.width) * replay.duration) })
+            .gesture(DragGesture(minimumDistance: 0).onChanged { 
+                seek(Double(($0.location.x - Self.inset) / (g.size.width - 2 * Self.inset)) * replay.duration)
+             })
         }
         .accessibilityElement()
         .accessibilityLabel("時刻")
@@ -287,7 +292,7 @@ private struct Trace: View {
     }
 
     private func label(_ s: String, at x: CGFloat, y: CGFloat, _ color: Color, _ c: inout GraphicsContext, _ size: CGSize) {
-        let t = c.resolve(Text(s).font(.caption2.weight(.medium)).foregroundStyle(color))
+        let t = c.resolve(Text(s).font(Ink.text(.caption2).weight(.medium)).foregroundStyle(color))
         let w = t.measure(in: size).width / 2
         c.draw(t, at: CGPoint(x: min(max(x, w), size.width - w), y: y))
     }
