@@ -25,13 +25,18 @@ class InputConfig:
     show_overview: bool = False
     # バラケの粒子を描くか。描かなくても粒子の計算（沈降・匂い・サワリ）は続く
     show_particles: bool = False
+    # iPhone を竿に見立てる操作（C キー、または theawase --phone）
+    phone_gain: float = 0.7  # iPhone を 1 rad 傾けたときに竿が立つ角度 [rad]
+    phone_band: float = 0.04  # 竿掛けの遊び [rad]: 構えから上下左右この範囲の手の揺れでは竿が動かない
+    phone_delay: float = 0.03  # 通信の揺らぎをならすために読み出しを遅らせる時間 [s]
+    phone_port: float = 8443  # 待ち受けるポート（ふさがっていれば順に次を使う）
 
 
 # 正でなければならない項目と、0 を許す項目
-_POSITIVE = {"sensitivity", "trigger_rise", "trigger_window", "eval_time", "angle_max_offset", "activity_step",
+_POSITIVE = {"sensitivity", "phone_gain", "phone_port", "trigger_rise", "trigger_window", "eval_time", "angle_max_offset", "activity_step",
              "intake_time_min", "intake_time_max", "intake_time_step",
              "hold_time_min", "hold_time_max", "hold_time_step"}
-_NON_NEGATIVE = {"rest_band", "yaw_sensitivity", "yaw_band", "trigger_rate", "yaw_limit", "activity",
+_NON_NEGATIVE = {"rest_band", "phone_band", "phone_delay", "yaw_sensitivity", "yaw_band", "trigger_rate", "yaw_limit", "activity",
                  "sweep_rest_tolerance", "sweep_drop_tolerance"}
 
 

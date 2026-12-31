@@ -16,6 +16,7 @@ dependencies = [
     "numpy>=1.24.0",
     "pyyaml>=6.0",
     "pygame-ce>=2.4.0",
+    "segno>=1.5",
 ]
 
 [project.optional-dependencies]
@@ -34,6 +35,9 @@ theawase-sim = "theawase.core.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"theawase.game" = ["*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

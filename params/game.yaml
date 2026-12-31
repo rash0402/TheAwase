@@ -13,6 +13,11 @@ input:
   # 画面: 全体図（釣り人の目線の透視図）を出すか。false ならウキの画面を縦いっぱいに使う。ゲーム中は O キーで切り替え
   show_overview: false
   show_particles: false  # バラケの粒子を描くか（描かなくても粒子の計算は続く）
+  # iPhone を竿に見立てる操作（ゲーム中に C キー、または theawase --phone）。手順は README
+  phone_gain: 0.7      # iPhone を 1 rad 傾けたときに竿が立つ角度 [rad]。小さいほど鈍い（合わせ切れが多ければ下げる）
+  phone_band: 0.04     # 竿掛けの遊び [rad]: 構えから上下左右この範囲（約 2.3°）の手の揺れでは竿が動かない
+  phone_delay: 0.03    # 通信の揺らぎをならすために読み出しを遅らせる時間 [s]。竿の動きが引っかかるなら増やす
+  phone_port: 8443     # 待ち受けるポート（ふさがっていれば順に次を使う）
 session:
   # アワセ検出: 竿を立てた量と構えた向きから振り出した量の和が trigger_window 秒以内に trigger_rise [rad] 以上で、
   # その速さが trigger_rate [rad/s] 以上。竿を下げる・振った竿を戻す動きは数えない
