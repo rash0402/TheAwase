@@ -5,8 +5,7 @@ import CoreMotion
 import Foundation
 
 final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
-    @Published private(set) var message = "Bluetooth を準備しています"
-    @Published private(set) var connected = false
+    @Published private(set) var state = RodState()
 
     let haptics = Haptics()
 
@@ -20,7 +19,7 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
     private var echo: UInt8 = 0
     private var commandID: UInt16 = 0
     private var command = Wire.Command.none
-    private let waiting = "Mac のゲームを待っています。\nMac で B キーを押してください"
+    private var elevationTime: TimeInterval = 0
 
     func start() {
         haptics.start()
@@ -30,7 +29,7 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
     }
 
     func send(_ c: Wire.Command) {
-        guard connected else { return }
+        guard central != nil else { return }
         commandID &+= 1
         command = c  // 以後のすべての通知に載るので、1 件落ちても届く
     }
@@ -39,7 +38,7 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
 
     private func startMotion() {
         guard motion.isDeviceMotionAvailable else {
-            message = "この端末では姿勢を読めません"
+            state.link = .problem("この端末では姿勢を読めません", openSettings: false)
             return
         }
         motion.deviceMotionUpdateInterval = 0.01
@@ -59,6 +58,11 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
         pending.append(Wire.Sample(time: ticks, x: r.m21, y: r.m22, z: r.m23))
         if pending.count > 60 { pending.removeFirst(pending.count - 60) }
         flush()
+        // 画面に出す傾き。構える前だけ、毎秒 20 回まで（画面の更新で送信を遅らせない）
+        if state.phase == .arming, m.timestamp - elevationTime > 0.05 {
+            elevationTime = m.timestamp
+            state.elevation = asin(min(max(r.m23, -1), 1))
+        }
     }
 
     /// たまっている標本を送る。送信の待ち行列が一杯なら残しておき、空いたとき（isReady）にまとめて送る
@@ -87,19 +91,19 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
             peripheral.removeAllServices()
             peripheral.add(service)
         case .unauthorized:
-            message = "Bluetooth が許可されていません。\n設定 → アプリ → TheAwase 竿 で\nBluetooth を入れてください"
+            state.link = .problem("Bluetooth が許可されていません。\n設定で Bluetooth を入れてください", openSettings: true)
         case .poweredOff:
-            message = "Bluetooth が切れています。\nコントロールセンターで入れてください"
+            state.link = .problem("Bluetooth が切れています。\nコントロールセンターで入れてください", openSettings: false)
         case .unsupported:
-            message = "この端末では使えません"
+            state.link = .problem("この端末では使えません", openSettings: false)
         default:
-            message = "Bluetooth を準備しています"
+            state.link = .preparing
         }
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
         if let error {
-            message = "Bluetooth を始められません:\n\(error.localizedDescription)"
+            state.link = .problem("Bluetooth を始められません:\n\(error.localizedDescription)", openSettings: false)
             return
         }
         advertise()
@@ -109,11 +113,13 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
         guard let manager, manager.state == .poweredOn, !manager.isAdvertising else { return }
         manager.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [Wire.service],
                                   CBAdvertisementDataLocalNameKey: "TheAwase"])
-        message = waiting
+        if state.link != .lost { state.link = .waiting }
     }
 
     func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {
-        if let error { message = "Mac から見えるようにできません:\n\(error.localizedDescription)" }
+        if let error {
+            state.link = .problem("Mac から見えるようにできません:\n\(error.localizedDescription)", openSettings: false)
+        }
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
@@ -128,21 +134,23 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
         pending.removeAll()
         peripheral.stopAdvertising()
         peripheral.setDesiredConnectionLatency(.low, for: central)
-        connected = true
-        message = "Mac とつながりました"
+        state = RodState(link: .connected)
         startMotion()
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
                            didUnsubscribeFrom characteristic: CBCharacteristic) {
         guard central.identifier == self.central?.identifier else { return }
+        // マウスに戻した後や休憩中に切れたのは、ゲームを終えただけとみなす
+        let playing = [.arming, .fishing, .awase, .result].contains(state.phase)
         disconnected()
+        state = RodState(link: playing ? .lost : .waiting)
+        if playing { haptics.lost() }
         advertise()
     }
 
     private func disconnected() {
         central = nil
-        connected = false
         pending.removeAll()
         motion.stopDeviceMotionUpdates()
     }
@@ -157,9 +165,8 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
                   let value = request.value, let first = value.first else { continue }
             let body = value.dropFirst()
             switch Wire.Message(rawValue: first) {
-            case .status:
-                let text = String(decoding: body, as: UTF8.self)
-                if !text.isEmpty && text != message { message = text }
+            case .state:
+                show(Array(body))
             case .haptic:
                 if let code = body.first, let kind = Wire.Haptic(rawValue: code) { haptics.play(kind) }
             case .ping:
@@ -168,5 +175,16 @@ final class RodLink: NSObject, ObservableObject, CBPeripheralManagerDelegate {
                 break
             }
         }
+    }
+
+    private func show(_ b: [UInt8]) {
+        guard b.count >= 6 else { return }
+        var next = state
+        next.phase = RodPhase(rawValue: b[0]) ?? .none
+        next.outcome = RodOutcome(rawValue: b[1]) ?? .none
+        next.hits = Int(b[2]) | Int(b[3]) << 8
+        next.strikes = Int(b[4]) | Int(b[5]) << 8
+        next.text = String(decoding: b[6...], as: UTF8.self)
+        if next != state { state = next }  // 同じ内容が 0.5 秒ごとに届くので、変わったときだけ描き直す
     }
 }

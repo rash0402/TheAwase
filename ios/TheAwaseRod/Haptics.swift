@@ -1,9 +1,13 @@
-// 振動。合わせた瞬間は短く 1 回、釣れたときは魚の引きのように 1 秒ほど。
+// 振動。画面を見ずに区別できるよう、強さの差ではなくリズムを変える（拍の違いは振動の中で最も聞き分けやすい:
+// Brown, Brewster & Purchase 2006）。空振りは何も返さない。竿が軽いまま、が空振りの手応えなので。
+// 合わせ・釣れたの 2 つは実機で確かめてもらった形なので、変えるときは本人に確かめる。
 
 import CoreHaptics
 import UIKit
 
 final class Haptics {
+    var enabled = true
+
     private var engine: CHHapticEngine?
     private let impact = UIImpactFeedbackGenerator(style: .heavy)
     private let notice = UINotificationFeedbackGenerator()
@@ -23,6 +27,7 @@ final class Haptics {
     }
 
     func play(_ kind: Wire.Haptic) {
+        guard enabled else { return }
         switch kind {
         case .strike:
             if !run([tap(at: 0, intensity: 1.0, sharpness: 0.7)]) { impact.impactOccurred() }
@@ -36,7 +41,26 @@ final class Haptics {
                 pull(at: 0.96, duration: 0.22, intensity: 0.6),
             ]
             if !run(events) { notice.notificationOccurred(.success) }
+        case .slip:
+            // 乗りかけた重みが、ふっと消える
+            if !run([pull(at: 0, duration: 0.13, intensity: 0.75)]) { impact.impactOccurred(intensity: 0.6) }
+        case .snap:
+            // 乾いた 2 連。糸が飛ぶ
+            let events = [tap(at: 0, intensity: 1.0, sharpness: 1.0), tap(at: 0.07, intensity: 0.6, sharpness: 1.0)]
+            if !run(events) { notice.notificationOccurred(.error) }
+        case .heavy:
+            // 口に掛かったときの頭を振る引きと違う、鈍く間のびした重さ
+            let events = [pull(at: 0, duration: 0.3, intensity: 0.55), pull(at: 0.5, duration: 0.3, intensity: 0.55)]
+            if !run(events) { notice.notificationOccurred(.warning) }
+        case .armed:
+            // 竿掛けに竿を預けた、小さなコトッ
+            if !run([tap(at: 0, intensity: 0.45, sharpness: 0.3)]) { impact.impactOccurred(intensity: 0.4) }
         }
+    }
+
+    /// Mac との接続が途中で切れた（目はウキにあるので、手に知らせる）
+    func lost() {
+        if enabled { notice.notificationOccurred(.warning) }
     }
 
     private func tap(at time: TimeInterval, intensity: Float, sharpness: Float) -> CHHapticEvent {

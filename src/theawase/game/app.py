@@ -37,7 +37,7 @@ from theawase.game import fonts
 from theawase.game.render import SUBTEXT, TEXT, CatchShow, FloatProfile, FloatView, OverviewView, UnderwaterView, text
 from theawase.game.camera3d import yaw_text
 from theawase.game.config import InputConfig, load_game_config
-from theawase.game.phone import PhoneRod, PhoneStream
+from theawase.game.phone import PhoneRod, PhoneStream, PhoneView
 from theawase.game.pointer import PointerRod
 from theawase.game.session import GameSession, Phase, SessionConfig
 from theawase.game.tailscale import is_tailscale_address
@@ -85,6 +85,10 @@ PHONE_HELP_LINES = [
     "Tab: 水中ビュー　O: 全体図　P: 一時停止",
     "{key}: マウスで操作　F: 全画面　H: 説明　Esc: 終了",
 ]
+# 結果 → 手に返す振動（phone_ble.HAPTICS）。空振りは何も返さない（竿が軽いまま、が空振りの手応え）
+RESULT_FEEL = {"hooked": "catch", "slipped": "slip", "shallow": "slip", "tippet_break": "snap", "line_break": "snap",
+               "foul": "heavy", "self_hooked": "heavy"}
+EVENT_FEEL = {k: RESULT_FEEL[k] for k in ("slipped", "shallow", "foul")}
 # 接続の段階（phone_server.STAGES）ごとに、いまの状態と次にすること
 PHONE_STAGE = {
     "none": ("iPhone からまだ何も届いていません", "下の手順 1 から。届かないときは README の「つながらないとき」"),
@@ -102,6 +106,7 @@ APP_STAGE = {
     "scan": ("iPhone のアプリを探しています", "iPhone で「TheAwase 竿」を開いてください"),
     "link": ("iPhone を見つけました。つないでいます", "変わらなければ iPhone のアプリを開き直す"),
     "ready": ("接続が切れました", "iPhone のアプリを画面に出してください"),
+    "old": ("iPhone のアプリの版が合いません", "ios/README.md の手順 2 で、アプリを入れ直してください"),
     "off": ("Mac の Bluetooth が使えません", "Bluetooth を入れ、B キーを 2 回押す"),
     "denied": ("Bluetooth の利用が許可されていません", "下の「許可のしかた」のあと、B キーを 2 回押す"),
     "missing": ("Bluetooth 用の部品 bleak がありません", "pip install -e . のあと、ゲームを起動し直す"),
@@ -205,6 +210,8 @@ class App:
         self.phone: PhoneInput | None = None  # いま使っている（最後に使った）もの
         self.use_phone = False
         self.phone_error = ""
+        self._felt: set[str] = set()  # この合わせで、もう手に返した結果
+        self._armed_seen = False
         self._qr = None
         self.show_overview = show_overview  # 全体図（既定は出さず、ウキの画面を縦いっぱいに使う。O キーで切り替え）
         self.show_underwater = show_underwater
@@ -266,7 +273,7 @@ class App:
         self.set_paused(False)
         if self.use_phone:
             self.use_phone = False
-            self.phone.server.status = "マウスで操作中です（ゲームで同じキーを押すと戻ります）"
+            self.phone.server.show(PhoneView("mouse", "マウスで操作中です（ゲームで同じキーを押すと戻ります）"))
             if self.phone is self.phones.get(kind):
                 self.pointer.disarm()
                 self._try_arm()
@@ -308,6 +315,47 @@ class App:
             self.pointer.disarm()
             self._try_arm()
 
+    def _phone_view(self) -> PhoneView:
+        """iPhone の画面に出す状態。魚の様子は載せない（アタリはウキだけで読む）。"""
+        s, ph = self.session, self.phone
+        phase, text, outcome = "fishing", "", ""
+        if self.paused:
+            phase, text = "paused", "一時停止中"
+        elif s.phase is Phase.RESULT and s.result is not None:
+            phase, text, outcome = "result", f"{s.result.title}\n{s.result.subtitle}", s.result.kind
+        elif not ph.rod.armed:
+            phase, text = "arming", ph.rod.hint
+        elif s.phase is Phase.AWASE:
+            phase = "awase"
+        elif s.baits_left() == 0:
+            text = "回収して打ち返してください"
+        elif ph.server.kind == "web":
+            text = "ウキを見て、アタリで立てる"
+        return PhoneView(phase, text, outcome, s.hits, s.attempts)
+
+    def _phone_haptics(self, phase0: Phase, armed0: bool) -> None:
+        """本人の動作と、合わせた後の結果だけを手に返す。アタリを知らせると正解の合図になってしまう。
+
+        すっぽ抜け・スレは、結果の確定（合わせから 0.8 s）を待たず、物理でそれが起きた時に返す。空振りは何も返さない。
+        """
+        s, send = self.session, self.phone.server.haptic
+        if self.phone.rod.armed and not armed0 and s.phase is Phase.FISHING:
+            send("armed")
+        if phase0 is Phase.FISHING and s.phase is Phase.AWASE:
+            send("strike")
+            self._felt = set()
+        names = []
+        if s.phase is Phase.AWASE:
+            names = [EVENT_FEEL.get(e.kind) for e in s.world.events if e.t >= s.awase_t]
+        elif phase0 is not Phase.RESULT and s.phase is Phase.RESULT and s.result is not None:
+            if phase0 is Phase.FISHING:
+                self._felt = set()
+            names = [RESULT_FEEL.get(s.result.kind)]
+        for name in names:
+            if name is not None and name not in self._felt:
+                self._felt.add(name)
+                send(name)
+
     def _phone_input(self, dt: float) -> tuple[float, float]:
         ph = self.phone
         for c in ph.poll(dt):
@@ -316,14 +364,7 @@ class App:
             elif c == "rearm":
                 ph.rod.request_arm(recalibrate=True)
         s = self.session
-        if self.paused:
-            ph.server.status = "一時停止中"
-        elif not ph.rod.armed:
-            ph.server.status = ph.rod.hint
-        elif s.phase is Phase.RESULT and s.result is not None:
-            ph.server.status = f"{s.result.title}\n{s.result.subtitle}"
-        else:
-            ph.server.status = "エサがありません" if s.baits_left() == 0 else "ウキを見て、アタリで立てる"
+        ph.server.show(self._phone_view())
         if self.paused or not ph.connected:
             return s.world.rod.hand_angle, s.yaw
         if not ph.rod.armed:
@@ -410,11 +451,8 @@ class App:
         self.session.update(dt, angle, yaw)
         res = self.session.result
         if self.use_phone:
-            # 振動は、本人が合わせた瞬間と釣れたときだけ。アタリを知らせると正解の合図になってしまう
-            if phase0 is Phase.FISHING and self.session.phase is Phase.AWASE:
-                self.phone.server.haptic("strike")
-            elif phase0 is not Phase.RESULT and self.session.landed:
-                self.phone.server.haptic("catch")
+            self._phone_haptics(phase0, self._armed_seen)
+            self._armed_seen = self.phone.rod.armed
         if res is not None and res.kind == "hooked" and self.float_view.show is None:
             snap = self.session.snapshot
             self.float_view.celebrate(CatchShow(self.session.world.params, snap.t, self.session.hits,

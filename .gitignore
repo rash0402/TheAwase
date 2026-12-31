@@ -67,3 +67,9 @@ physics_log.csv
 # Xcode の個人用の状態
 xcuserdata/
 *.xcworkspace/
+
+# アプリのアイコンと画面の見本は管理する
+!ios/TheAwaseRod/Assets.xcassets/**/*.png
+!docs/screenshots/ios/*.png
+# 署名のチーム番号など自分だけの設定
+ios/Config/Local.xcconfig

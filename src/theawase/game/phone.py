@@ -23,6 +23,7 @@ import collections
 import math
 import threading
 from bisect import bisect_right
+from dataclasses import dataclass
 
 from theawase.game.pointer import PointerRod
 
@@ -30,6 +31,17 @@ DISCONNECT = 0.6  # この時間 [s] 何も届かなければ切れたとみな�
 CLOCK_BUCKET, CLOCK_BUCKETS = 1.0, 10  # 時計の差は直近 10 s の最小値
 SLEW = 0.5  # 遅れを詰めるとき・延ばすときに、読み出しの時計を速める・遅くする割合の上限
 COMMANDS = ("recast", "rearm")
+
+
+@dataclass(frozen=True)
+class PhoneView:
+    """端末の画面に出す、ゲームのいまの状態。アタリ（魚の動き）は含めない。"""
+
+    phase: str = "none"  # none / arming / fishing / awase / result / paused / mouse
+    text: str = ""
+    outcome: str = ""  # 結果の種類（RoundResult.kind）
+    hits: int = 0
+    strikes: int = 0
 
 
 def rod_vector(alpha_deg: float, beta_deg: float) -> tuple[float, float, float]:

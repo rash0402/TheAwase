@@ -13,7 +13,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from theawase.game import phone_ble as B
-from theawase.game.phone import PhoneStream
+from theawase.game.phone import PhoneStream, PhoneView
 from theawase.game.session import GameSession, Phase
 
 from test_game_session import fake_app  # noqa: F401
@@ -36,14 +36,22 @@ def test_packet_roundtrip_and_rejects_garbage():
     assert t == pytest.approx(0.51) and math.asin(d[2]) == pytest.approx(0.4, abs=1e-4)
     good = packet([(0.5, 0.3)])
     assert len(good) <= 20  # 最小の通知の長さにも 1 標本は載る
-    for bad in (b"", good[:-1], good + b"x", packet([(0.5, 0.3)], ver=2), good[:-6] + bytes(6)):
+    for bad in (b"", good[:-1], good + b"x", packet([(0.5, 0.3)], ver=1), good[:-6] + bytes(6)):
         with pytest.raises(ValueError):
             B.parse_packet(bad)
 
 
-def test_status_message_is_cut_between_characters():
-    m = B.status_message("ウキを見て", 9)
-    assert len(m) <= 9 and m[1:].decode() == "ウキ"
+def test_state_message_is_cut_between_characters():
+    m = B.state_message([4, 1, 3, 70000, "ウキを見て"], 15)
+    assert len(m) <= 15 and m[:7] == bytes([B.MSG_STATE, 4, 1, 3, 0, 255, 255]) and m[7:].decode() == "ウキ"
+
+
+def test_old_app_is_reported():
+    link = B.BleLink(PhoneStream(), [sys.executable, "-c", CHILD, packet([(1.0, 0.3)], ver=1).hex()])
+    until(lambda: link.stage == "old")
+    link.close()
+    from theawase.game.app import APP_STAGE
+    assert "版" in APP_STAGE["old"][0]
 
 
 def test_swift_side_uses_the_same_values():
@@ -55,8 +63,16 @@ def test_swift_side_uses_the_same_values():
     assert num(r"headSize = (\d+)") == B._HEAD.size and num(r"sampleSize = (\d+)") == B._SAMPLE.size
     cases = {k: int(v) for k, v in re.findall(r"case (\w+) = (\d+)", src)}
     assert {v: k for k, v in cases.items() if k in ("recast", "rearm")} == B.COMMANDS
-    assert (cases["status"], cases["haptic"], cases["ping"]) == (B.MSG_STATUS, B.MSG_HAPTIC, B.MSG_PING)
-    assert (cases["strike"], cases["catched"]) == (B.HAPTICS["strike"], B.HAPTICS["catch"])
+    assert (cases["state"], cases["haptic"], cases["ping"]) == (B.MSG_STATE, B.MSG_HAPTIC, B.MSG_PING)
+    assert {k.replace("catched", "catch"): v for k, v in cases.items() if k.replace("catched", "catch") in B.HAPTICS} == B.HAPTICS
+    # 画面の段階と結果の番号（Swift はキャメルケース）
+    screens = SWIFT.with_name("Screens.swift").read_text(encoding="utf-8")
+    for enum, table in (("RodPhase", B.PHASES), ("RodOutcome", B.OUTCOMES)):
+        body = re.search(rf"enum {enum}: UInt8 \{{(.*?)\n\}}", screens, re.S)[1]
+        camel = lambda s: re.sub(r"_(\w)", lambda m: m[1].upper(), s) or "none"
+        assert {k: int(v) for k, v in re.findall(r"case (\w+) = (\d+)", body)} == {camel(k): v for k, v in table.items()}
+    from theawase.game.session import RESULT_TEXT
+    assert set(RESULT_TEXT) == set(B.OUTCOMES) - {""}
 
 
 def until(cond, seconds=5.0):
@@ -88,8 +104,8 @@ def test_link_passes_samples_and_messages_through_the_child():
         link.haptic("catch")
         until(lambda: link.stage == "link")
         assert json.loads(link.detail) == {"h": 2}
-        link.status = "あ"
-        until(lambda: json.loads(link.detail) == {"s": "あ"})
+        link.show(PhoneView("result", "あ", "miss", 1, 2))
+        until(lambda: json.loads(link.detail) == {"v": [4, 7, 1, 2, "あ"]})
     finally:
         link.close()
     assert link._proc.returncode == 0 and not link.dead
@@ -100,7 +116,7 @@ def test_link_survives_a_killed_child_and_a_missing_library():
     link = B.BleLink(PhoneStream(), [sys.executable, "-c", "import os; os.abort()"])
     until(lambda: link.stage == "crash")
     link.haptic("strike")
-    link.status = "x"
+    link.show(PhoneView())
     assert link.dead
     link.close()
     link = B.BleLink(PhoneStream(), [sys.executable, "-c",
@@ -148,7 +164,7 @@ def test_worker_connects_sends_and_reconnects(monkeypatch):
     async def main():
         w = B._Worker(log.append)
         task = asyncio.ensure_future(w.run())
-        await w.command({"s": "構え"})  # つながる前の文は、つながってから届く
+        await w.command({"v": [1, 0, 0, 0, "構え"]})  # つながる前の文は、つながってから届く
         await asyncio.sleep(0.05)
         await w.command({"h": 1})
         clients[0].lost(None)
@@ -158,21 +174,21 @@ def test_worker_connects_sends_and_reconnects(monkeypatch):
         await asyncio.wait_for(task, 1.0)
 
     asyncio.run(main())
-    assert bytes([B.MSG_STATUS]) + "構え".encode() in wrote and bytes([B.MSG_HAPTIC, 1]) in wrote
+    assert B.state_message([1, 0, 0, 0, "構え"], 20) in wrote and bytes([B.MSG_HAPTIC, 1]) in wrote
     stages = [m["g"] for m in log if isinstance(m, dict) and "g" in m]
     assert stages[:4] == ["scan", "link", "scan", "link"]
     assert any("r" in m for m in log if isinstance(m, dict)) and log.count("closed") == len(clients)
 
 
-def test_haptics_only_on_strike_and_catch(fake_app, monkeypatch):  # noqa: F811
-    """振動の合図は、合わせた瞬間と釣れたときだけ。魚が吸い込んだだけでは送らない。"""
+def test_haptics_only_for_own_action_and_results(fake_app, monkeypatch):  # noqa: F811
+    """振動の合図は、構え・合わせ・その結果だけ。魚が吸い込んでも、合わせる前に離しても送らない。空振りも送らない。"""
     from theawase.game.config import InputConfig
 
     A, pg, _ = fake_app
     buzz, made = [], []
 
     def link(stream):
-        made.append(NS(kind="app", status="", stage="scan", detail="", dead=False, haptic=buzz.append, close=lambda: None))
+        made.append(NS(kind="app", status="", stage="scan", detail="", dead=False, haptic=buzz.append, show=lambda v: None, close=lambda: None))
         return made[-1]
 
     monkeypatch.setattr(B, "BleLink", link)
@@ -188,21 +204,40 @@ def test_haptics_only_on_strike_and_catch(fake_app, monkeypatch):  # noqa: F811
         steps = iter(steps)
 
         def update(dt, angle, yaw):
-            s.phase, kind = next(steps)
+            s.phase, kind, *ev = next(steps)
+            s.awase_t = 1.0
+            s.world.events.extend(NS(kind=k, t=t, detail={}) for k, t in ev)
             s.result = NS(kind=kind, awase_yaw=0.0) if kind else None
         monkeypatch.setattr(s, "update", update)
 
     F, W, R = Phase.FISHING, Phase.AWASE, Phase.RESULT
-    s.world.events.append(NS(kind="capture", t=0.0, detail={}))
     for steps, want in (([(F, None)] * 3, []),
                         ([(W, None), (W, None), (R, "hooked"), (R, "hooked")], ["strike", "catch"]),
                         ([(F, None), (W, None), (R, "miss")], ["strike"]),
+                        # 合わせる前の出来事（t < awase_t）は、合わせた後にも送らない
+                        ([(F, None, ("slipped", 0.5), ("foul", 0.6)), (W, None), (R, "miss")], ["strike"]),
+                        # 抜けたのは起きた時に 1 回だけ。結果の確定で重ねない
+                        ([(W, None), (W, None, ("slipped", 1.1)), (W, None, ("slipped", 1.2)), (R, "slipped")], ["strike", "slip"]),
+                        ([(W, None), (R, "tippet_break")], ["strike", "snap"]),
+                        ([(F, None), (R, "self_hooked")], ["heavy"]),
                         ([(F, None), (R, "hooked"), (R, "hooked")], ["catch"])):
+        s.world.events.clear()
+        s.world.events.append(NS(kind="capture", t=0.0, detail={}))
         buzz.clear()
+        s.phase = F
         play(*steps)
         for _ in steps:
             app.update(1 / 60, 0.0)
         assert buzz == want
+    # 構えが決まったら 1 回
+    buzz.clear()
+    s.phase = F
+    play(*[(F, None)] * 3)
+    app.phone.rod.pointer.request_arm()
+    for armed in (False, True, True):
+        monkeypatch.setattr(type(app.phone.rod), "armed", property(lambda self, a=armed: a))
+        app.update(1 / 60, 0.0)
+    assert buzz == ["armed"]
     # 止まった接続（許可の忘れなど）は、マウスに戻してもう一度選ぶと作り直す
     made[0].dead = True
     key(pg.K_b)

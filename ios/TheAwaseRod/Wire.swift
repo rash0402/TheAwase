@@ -8,7 +8,7 @@ enum Wire {
     static let service = CBUUID(string: "7A5E0001-3C1B-4E5D-9B7F-6D1C0A52E9F4")
     static let motion = CBUUID(string: "7A5E0002-3C1B-4E5D-9B7F-6D1C0A52E9F4")
     static let control = CBUUID(string: "7A5E0003-3C1B-4E5D-9B7F-6D1C0A52E9F4")
-    static let version: UInt8 = 1
+    static let version: UInt8 = 2
     static let headSize = 8
     static let sampleSize = 10
 
@@ -21,7 +21,7 @@ enum Wire {
 
     /// Mac → iPhone: 先頭の 1 バイトが種類
     enum Message: UInt8 {
-        case status = 1
+        case state = 1  // 段階, 結果, 釣果 (2), 合わせの回数 (2), 文
         case haptic = 2
         case ping = 3
     }
@@ -29,6 +29,10 @@ enum Wire {
     enum Haptic: UInt8 {
         case strike = 1
         case catched = 2
+        case slip = 3  // すっぽ抜け・浅掛かり
+        case snap = 4  // 糸切れ
+        case heavy = 5  // スレ・向こう合わせ
+        case armed = 6  // 構えが決まった
     }
 
     struct Sample {

@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from theawase.game import tailscale
-from theawase.game.phone import PhoneStream
+from theawase.game.phone import PhoneStream, PhoneView
 
 log = logging.getLogger(__name__)
 STATE_DIR = Path.home() / ".theawase" / "phone"
@@ -264,6 +264,9 @@ class PhoneServer:
         if self._serve is not None:
             return f"{self._serve.base}/{self._token}/"
         return f"https://{self.hosts[self.host_index]}:{self.port}/{self._token}/"
+
+    def show(self, view: PhoneView) -> None:
+        self.status = view.text
 
     def haptic(self, name: str) -> None:
         """iPhone のブラウザはページからの振動に対応していないので、何もしない。"""

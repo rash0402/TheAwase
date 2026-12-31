@@ -10,7 +10,7 @@ v0.2.0 で旧 Pygame 版を破棄し、描画から分離した**物理コア**�
 魚の絵は `assets/fish/` の切り抜き画像（`game/fishart.py` の `PhotoHeraArtist`、作り直しは `tools/cut_fish_sprites.py`）。
 マウス → 竿角の対応（構え: 手が止まったところを基準にし、構えた後は置き直さない。一時停止）は `game/pointer.py`（描画非依存）。
 iPhone を竿にする操作（C キー・`--phone`）は `game/phone.py`（姿勢 → 竿角、通信の揺らぎのならし。描画・通信に非依存）と `game/phone_server.py`（自己署名の HTTPS でページ `phone_page.html` を配り、POST で受け取る。iOS の Safari は自己署名では WebSocket を拒む）。Tailscale のアドレスの検出と中継は `game/tailscale.py`。
-専用の iPhone アプリ（B キー・`--phone-app`、`ios/TheAwaseRod`、Swift）とは `game/phone_ble.py` が Bluetooth LE でつなぐ（iPhone が周辺機器、Mac が bleak で受ける。macOS に強制終了されてもゲームが落ちないよう別プロセス）。通信の形式は `ios/TheAwaseRod/Wire.swift` と `phone_ble.py` を揃える（`tests/test_phone_ble.py` が検査）。振動は「合わせた」「釣れた」だけで、アタリは知らせない。
+専用の iPhone アプリ（B キー・`--phone-app`、`ios/TheAwaseRod`、Swift）とは `game/phone_ble.py` が Bluetooth LE でつなぐ（iPhone が周辺機器、Mac が bleak で受ける。macOS に強制終了されてもゲームが落ちないよう別プロセス）。通信の形式は `ios/TheAwaseRod/Wire.swift` と `phone_ble.py` を揃える（`tests/test_phone_ble.py` が検査）。振動と画面で返すのは本人の動作（構え・合わせ）と合わせた後の結果だけで、アタリは知らせない（`App._phone_view`・`_phone_haptics`）。画面は `Screens.swift` に SwiftUI だけで書き、`ios/tools/render_screens.swift` で Mac 上で画像にできる。合わせ・釣れたの振動の形は本人が実機で確認済みなので、変えるときは確かめる。
 入力系を直すときは `test_hand_trajectories_down_sideways_and_up_together` と `test_phone_trajectories_down_sideways_and_up` を回す。
 ゲーム側に正解タイミングの窓やゲージは持たない（結果は `classify_awase` で物理イベントから決める）。
 

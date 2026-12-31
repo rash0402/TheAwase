@@ -1,7 +1,7 @@
 # TheAwase 竿（iPhone アプリ）
 
 iPhone を竿にして、Mac の TheAwase を操作するアプリです。Bluetooth でつながるので、Wi-Fi もペアリングも要りません。
-合わせた瞬間に短く、釣れたときに 1 秒ほど振動します。アタリの瞬間には振動しません（正解の合図になるため）。
+合わせた瞬間と、その結果が手に返ります。アタリは振動でも画面でも知らせません（正解の合図になるため）。
 
 必要なもの: iOS 17 以降の iPhone、Xcode を入れた Mac（Xcode 27 は macOS 26.6 以降）、Apple ID、USB ケーブル。
 
@@ -39,6 +39,14 @@ open ios/TheAwaseRod.xcodeproj     # Xcode で開く
 
 **無料の Apple ID では 7 日で開けなくなります。** iPhone をつないで ▶ を押し直せば、また 7 日使えます（[Apple の説明](https://developer.apple.com/support/compare-memberships)）。
 
+### 署名の設定を毎回やり直さないために（任意）
+
+`ios/Config/Local.xcconfig` に自分のチーム番号を書くと、Xcode が `project.pbxproj` を書き換えずに済み、更新の取り込みで衝突しません。このファイルは git に入りません。
+
+```
+DEVELOPMENT_TEAM = XXXXXXXXXX
+```
+
 ## 3. 遊ぶ
 
 ```bash
@@ -51,6 +59,22 @@ cd ~/local/project_workspace/TheAwase-iphone
 3. iPhone の上端を竿先に見立てて画面へ向け、0.3 秒ほど止めると構えになる。素早く立てると合わせ。
 4. 打ち返しは iPhone のボタンの長押しか、Mac の Space。
 
+画面の下側は竿の握りの絵で、触れても何も起きません。ここを手のひらで握ります。ボタンは握りのすぐ上にあり、長押しだけを受け付けます。
+ウキを見ている間は画面を暗くします。
+
+| 手応え | 振動 |
+|---|---|
+| 構えが決まった | 小さくコトッ |
+| 合わせた | 短く鋭く 1 回 |
+| 釣れた | 重みが乗り、3 回引く（1 秒ほど） |
+| すっぽ抜け・浅掛かり | 乗りかけた重みがふっと消える |
+| 糸切れ | 乾いた 2 連 |
+| スレ・向こう合わせ | 鈍く間のびした 2 回 |
+| 空振り | 何もなし（竿が軽いまま） |
+| Mac との接続が切れた | iPhone の「警告」の振動 |
+
+つながる前の画面で、それぞれを試せます。振動を切ることもできます。
+
 感度は `--phone-gain`、揺れの遊びと通信のならしは `params/game.yaml` の `phone_*` で変えられます。
 
 ## つながらない・振動しないとき
@@ -61,6 +85,7 @@ cd ~/local/project_workspace/TheAwase-iphone
 |---|---|
 | iPhone のアプリを探しています | iPhone でアプリを画面に出す（裏に回すと止まる）。両方の Bluetooth を確かめる |
 | Bluetooth の利用が許可されていません | Mac のシステム設定 → プライバシーとセキュリティ → Bluetooth で、ゲームを起動したアプリ（ターミナルなど）を入れ、B キーを 2 回押す |
+| iPhone のアプリの版が合いません | 手順 2 で、アプリを入れ直す |
 | Bluetooth の処理が止まりました | 起動元のアプリが Bluetooth に対応していない可能性が高い。macOS 標準の「ターミナル」から起動し直す |
 | Bluetooth 用の部品 bleak がありません | `.venv/bin/pip install -e .` を実行し、ゲームを起動し直す |
 
@@ -83,3 +108,15 @@ git branch -d claude/project-thread-ly373i
 - `RodLink.swift`: CoreMotion の姿勢（100 Hz）を Bluetooth LE の通知で送る。端末の長辺の単位ベクトルを、鉛直を z とする座標で送るだけで、竿の角度への変換と構えの判定は Mac 側（`src/theawase/game/phone.py`）が行う。
 - `Wire.swift`: 通信の形式。Mac 側の `src/theawase/game/phone_ble.py` と同じ値にする（`tests/test_phone_ble.py` が検査する）。
 - `Haptics.swift`: 振動の形。合図はゲームが決め、アプリは鳴らすだけ。
+- `Screens.swift`: 画面。SwiftUI だけで書いてあり、`ios/tools/render_screens.swift` で Mac 上で画像にできる。
+- `ios/tools/make_icon.py`: アイコンを描く。
+
+## 画面と振動の根拠
+
+| 決めたこと | 根拠 | 種類 |
+|---|---|---|
+| 下側を握りにし、操作を置かない | 端末に操作を増やすと意図しない入力が増え、握りの外に置けば避けられる（[Le ほか, CHI 2018](https://www.medien.ifi.lmu.de/pubdb/publications/pub/le2018fingersrange/le2018fingersrange.pdf)）。へら竿は竿尻を手のひらに当てて包む（[へら師 N 氏](https://ameblo.jp/herabunashi-n/entry-12761427658.html)） | 文献、釣り人の経験則 |
+| 握りは綿糸巻き、両端は籐 | 手の触れる所を滑りにくい綿糸、両端を籐にする作りが一般的（[へら竿の意匠](https://charmedbybamboorod.blogspot.com/2020/08/grip.html)） | 愛好家の解説 |
+| 振動を強さでなくリズムで分ける | 振動の 3 要素のうち、リズムの識別率が最も高い（96.7%。[Brown ほか, 2006](https://core.ac.uk/download/1393792.pdf)。腕に付けた振動子での値で、iPhone での値ではない） | 文献 |
+| 短い振動を、原因の動作にひもづける | [Apple の設計指針](https://developer.apple.com/design/human-interface-guidelines/playing-haptics) | 公式指針 |
+| 空振りは何も返さない、すっぽ抜けは重みが消える、糸切れは乾いた 2 連 | 出典なし。竿に掛かる荷重の変化からの推測で、実釣の感覚との照合が要る | 推測 |

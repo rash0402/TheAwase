@@ -1,7 +1,7 @@
 """専用の iPhone アプリ（ios/TheAwaseRod）と Bluetooth LE でつなぐ。
 
-iPhone が姿勢を通知し、Mac は表示する文と振動の合図を書き込む。ペアリングも Wi-Fi も要らない。
-振動の合図は「合わせた」「釣れた」だけ。アタリの時刻は正解の合図になるので送らない。
+iPhone が姿勢を通知し、Mac は画面に出す状態と振動の合図を書き込む。ペアリングも Wi-Fi も要らない。
+振動の合図は、本人の動作（構え・合わせ）と、合わせた後の結果だけ。アタリは正解の合図になるので送らない。
 
 Bluetooth を使う部分は別のプロセス（python -m theawase.game.phone_ble）で動かす。macOS は、起動元のアプリ
 （ターミナルなど）が Bluetooth の利用目的を宣言していないと、使おうとしたプロセスを強制終了する。
@@ -9,7 +9,7 @@ Bluetooth を使う部分は別のプロセス（python -m theawase.game.phone_b
 
 親子の間は 1 行 1 件の JSON:
     子 → 親   {"g": 段階, "e": 詳細} / {"t": 受信時刻 [s], "p": 通知の 16 進} / {"r": 往復 [s]}
-    親 → 子   {"s": 表示する文} / {"h": 振動の番号}
+    親 → 子   {"v": 画面の状態（段階, 結果, 釣果, 合わせの回数, 文）} / {"h": 振動の番号}
 時刻は time.perf_counter（macOS・Linux ではプロセスをまたいで共通の時計）。
 """
 
@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 
-from theawase.game.phone import PhoneStream
+from theawase.game.phone import PhoneStream, PhoneView
 
 log = logging.getLogger(__name__)
 
@@ -32,19 +32,28 @@ log = logging.getLogger(__name__)
 SERVICE_UUID = "7A5E0001-3C1B-4E5D-9B7F-6D1C0A52E9F4"
 MOTION_UUID = "7A5E0002-3C1B-4E5D-9B7F-6D1C0A52E9F4"  # 通知: iPhone → Mac
 CONTROL_UUID = "7A5E0003-3C1B-4E5D-9B7F-6D1C0A52E9F4"  # 書き込み: Mac → iPhone
-VERSION = 1
+VERSION = 2
 COMMANDS = {1: "recast", 2: "rearm"}
-MSG_STATUS, MSG_HAPTIC, MSG_PING = 1, 2, 3
-HAPTICS = {"strike": 1, "catch": 2}
+MSG_STATE, MSG_HAPTIC, MSG_PING = 1, 2, 3
+HAPTICS = {"strike": 1, "catch": 2, "slip": 3, "snap": 4, "heavy": 5, "armed": 6}
+PHASES = {"none": 0, "arming": 1, "fishing": 2, "awase": 3, "result": 4, "paused": 5, "mouse": 6}
+OUTCOMES = {"": 0, "hooked": 1, "foul": 2, "tippet_break": 3, "line_break": 4, "shallow": 5, "slipped": 6, "miss": 7,
+            "self_hooked": 8, "sim_error": 9}
 
 _HEAD = struct.Struct("<BBHHBB")  # 版, ping の返し, 接続の番号, 操作の番号, 操作, 標本の数
+_STATE = struct.Struct("<BBBHH")  # 種類, 段階, 結果, 釣果, 合わせの回数。続けて文（UTF-8）
 _SAMPLE = struct.Struct("<Ihhh")  # 端末の時刻 [0.1 ms], 端末の長辺の単位ベクトル × 32767（z が鉛直上向き）
 
 SCAN_TIMEOUT = 5.0
 CONNECT_TIMEOUT = 10.0
-RESEND = 0.5  # 表示の文と ping を送り直す間隔 [s]（応答なしの書き込みは落ちうるため）
+RESEND = 0.5  # 画面の状態と ping を送り直す間隔 [s]（応答なしの書き込みは落ちうるため）
 # 段階: starting → scan（探している）→ link（つないでいる）→ ready（姿勢が届いた）。以下は止まった理由
 FATAL = ("off", "denied", "missing", "crash")
+# old はアプリの版が合わない（つながったまま、入れ直しを待つ）
+
+
+class VersionMismatch(ValueError):
+    """iPhone のアプリとゲームの版が合わない。"""
 
 
 def parse_packet(raw: bytes) -> dict:
@@ -53,7 +62,7 @@ def parse_packet(raw: bytes) -> dict:
         raise ValueError("短すぎます")
     ver, echo, sid, cmd_id, cmd, n = _HEAD.unpack_from(raw)
     if ver != VERSION:
-        raise ValueError(f"版が違います: アプリ {ver}, ゲーム {VERSION}")
+        raise VersionMismatch(f"アプリ {ver}, ゲーム {VERSION}")
     if len(raw) != _HEAD.size + n * _SAMPLE.size:
         raise ValueError("長さが合いません")
     samples = []
@@ -66,9 +75,11 @@ def parse_packet(raw: bytes) -> dict:
     return {"echo": echo, "sid": str(sid), "samples": samples, "cmds": cmds}
 
 
-def status_message(text: str, limit: int) -> bytes:
-    """表示する文の書き込み。limit バイトに収まるよう、文字の途中で切らずに詰める。"""
-    return bytes([MSG_STATUS]) + text.encode()[:max(limit - 1, 0)].decode(errors="ignore").encode()
+def state_message(view: list, limit: int) -> bytes:
+    """画面の状態の書き込み。limit バイトに収まるよう、文は文字の途中で切らずに詰める。"""
+    phase, outcome, hits, strikes, text = view
+    head = _STATE.pack(MSG_STATE, phase, outcome, min(hits, 0xFFFF), min(strikes, 0xFFFF))
+    return head + text.encode()[:max(limit - len(head), 0)].decode(errors="ignore").encode()
 
 
 class BleLink:
@@ -80,7 +91,7 @@ class BleLink:
         self.stream = stream
         self.stage = "starting"
         self.detail = ""
-        self._status = ""
+        self._view: PhoneView | None = None
         self._closed = False
         self._seq = 0
         self._proc = subprocess.Popen(command or [sys.executable, "-m", "theawase.game.phone_ble"],
@@ -94,13 +105,13 @@ class BleLink:
 
     @property
     def status(self) -> str:
-        return self._status
+        return self._view.text if self._view else ""
 
-    @status.setter
-    def status(self, text: str) -> None:
-        if text != self._status:
-            self._status = text
-            self._send({"s": text})
+    def show(self, view: PhoneView) -> None:
+        """端末の画面を変える。毎フレーム呼んでよい（変わったときだけ送る）。"""
+        if view != self._view:
+            self._view = view
+            self._send({"v": [PHASES[view.phase], OUTCOMES[view.outcome], view.hits, view.strikes, view.text]})
 
     def haptic(self, name: str) -> None:
         self._send({"h": HAPTICS[name]})
@@ -115,6 +126,8 @@ class BleLink:
         for line in self._proc.stdout:
             try:
                 self._handle(json.loads(line))
+            except VersionMismatch as exc:
+                self.stage, self.detail = "old", str(exc)
             except (ValueError, KeyError, TypeError) as exc:
                 self.detail = str(exc)
                 log.warning("iPhone アプリからの標本を読めません: %s", exc)
@@ -153,7 +166,7 @@ class BleLink:
 class _Worker:
     def __init__(self, emit):
         self.emit = emit
-        self.status = ""
+        self.view = [0, 0, 0, 0, ""]
         self.stop = asyncio.Event()
         self.client = None
         self.control = None
@@ -161,9 +174,9 @@ class _Worker:
         self.ping_t: float | None = None
 
     async def command(self, m: dict) -> None:
-        if "s" in m:
-            self.status = m["s"]
-            await self.write_status()
+        if "v" in m:
+            self.view = m["v"]
+            await self.write_state()
         elif "h" in m:
             await self.write(bytes([MSG_HAPTIC, m["h"]]))
 
@@ -175,9 +188,9 @@ class _Worker:
         except Exception as exc:  # 切れた直後の書き込みなど。切断は別に検出する
             log.debug("書き込めません: %s", exc)
 
-    async def write_status(self) -> None:
+    async def write_state(self) -> None:
         if self.control is not None:
-            await self.write(status_message(self.status, self.control.max_write_without_response_size))
+            await self.write(state_message(self.view, self.control.max_write_without_response_size))
 
     def on_motion(self, _char, data: bytearray) -> None:
         now = time.perf_counter()
@@ -197,7 +210,7 @@ class _Worker:
             try:
                 await client.start_notify(MOTION_UUID, self.on_motion)
                 while not (lost.is_set() or self.stop.is_set()):
-                    await self.write_status()
+                    await self.write_state()
                     self.ping, self.ping_t = self.ping % 255 + 1, time.perf_counter()
                     await self.write(bytes([MSG_PING, self.ping]))
                     await _wait_any(RESEND, lost, self.stop)
