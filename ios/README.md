@@ -7,13 +7,12 @@ iPhone を竿にして、Mac の TheAwase を操作するアプリです。Bluet
 
 ## 1. Mac にコードを用意する
 
-ターミナルで実行します。作業フォルダは `TheAwase-iphone`（`TheAwase` の worktree）です。
+ターミナルで実行します。
 
 ```bash
-cd ~/local/project_workspace/TheAwase-iphone
+cd ~/local/project_workspace/TheAwase
 git status --short                 # 何か出たら、切り替える前に中身を確かめる
-git fetch origin claude/project-thread-ly373i
-git switch claude/project-thread-ly373i
+git switch main && git pull --ff-only
 python3 --version                  # 3.10 以上であること
 [ -d .venv ] || python3 -m venv .venv
 .venv/bin/pip install -e .
@@ -33,7 +32,7 @@ open ios/TheAwaseRod.xcodeproj     # Xcode で開く
    - Bundle Identifier が使えないと言われたら、末尾に好きな文字を足す（例 `com.github.rash0402.TheAwaseRod2`）。
 7. 左上の実行ボタン（▶）を押す。キーチェーンのパスワードを聞かれたら、Mac のログインパスワードを入れて「常に許可」。
 8. 「信頼されていないデベロッパ」と出て開けないときは、iPhone の **設定 → 一般 → VPNとデバイス管理** で自分の Apple ID を選んで信頼し、もう一度 ▶ を押す。
-9. アプリが開いたら、Bluetooth の利用を許可する。「合わせの振動を試す」「釣れた振動を試す」で振動を確かめる。
+9. アプリが開いたら、Bluetooth の利用を許可する。「手応えを試す」のボタンで振動を確かめる。
 
 一度入れば、ケーブルを外してもホーム画面から開けます。
 
@@ -50,7 +49,7 @@ DEVELOPMENT_TEAM = XXXXXXXXXX
 ## 3. 遊ぶ
 
 ```bash
-cd ~/local/project_workspace/TheAwase-iphone
+cd ~/local/project_workspace/TheAwase
 .venv/bin/theawase --phone-app     # 起動後に B キーでも切り替えられる
 ```
 
@@ -96,18 +95,6 @@ cd ~/local/project_workspace/TheAwase-iphone
 | Bluetooth 用の部品 bleak がありません | `.venv/bin/pip install -e .` を実行し、ゲームを起動し直す |
 
 振動しないときは、iPhone の 設定 → アクセシビリティ → タッチ → バイブレーション が入っているかを確かめます。
-
-## 片付け（マージの後）
-
-Xcode で署名の設定をすると `project.pbxproj` に自分のチームの番号が書き込まれるので、`git status` に変更ありと出るのは正常です。
-それ以外に残したい変更がないことを確かめてから消します。
-
-```bash
-cd ~/local/project_workspace/TheAwase-iphone && git status --short
-cd ../TheAwase
-git worktree remove --force ../TheAwase-iphone
-git branch -d claude/project-thread-ly373i
-```
 
 ## 作り
 
