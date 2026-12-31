@@ -72,5 +72,6 @@ xcuserdata/
 !ios/TheAwaseRod/Assets.xcassets/**/*.png
 !ios/TheAwase/Assets.xcassets/**/*.png
 !docs/screenshots/ios/*.png
+!ios/docs/solo_*.png
 # 署名のチーム番号など自分だけの設定
 ios/Config/Local.xcconfig
