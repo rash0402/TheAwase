@@ -25,11 +25,13 @@ def _dead_band(d: float, band: float) -> float:
 
 class PointerRod:
     def __init__(self, sensitivity: float = 350.0, rest_band: float = 14.0,
-                 yaw_sensitivity: float = 350.0, yaw_band: float = 14.0):
+                 yaw_sensitivity: float = 350.0, yaw_band: float = 14.0,
+                 rest_range: float = REST_RANGE):
         self.sensitivity = sensitivity  # px/rad
         self.rest_band = rest_band
         self.yaw_sensitivity = yaw_sensitivity  # px/rad（0 で左右の振りなし）
         self.yaw_band = yaw_band
+        self.rest_range = rest_range  # 手が止まったとみなす揺れの上限（x, y と同じ単位）
         self.ref_x = self.ref_y = 0.0
         self.armed = False
         self.pending = False  # 構えを頼まれ、手が止まるのを待っている
@@ -83,7 +85,7 @@ class PointerRod:
         if not self.pending or self._t - self._hist[0][0] < REST_TIME - 1e-9:
             return
         ys, xs = [h[2] for h in self._hist], [h[1] for h in self._hist]
-        if max(ys) - min(ys) <= REST_RANGE and max(xs) - min(xs) <= REST_RANGE:
+        if max(ys) - min(ys) <= self.rest_range and max(xs) - min(xs) <= self.rest_range:
             self.arm(x, y)
 
     def angle(self, y: float) -> float:

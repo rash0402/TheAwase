@@ -9,6 +9,8 @@ v0.2.0 で旧 Pygame 版を破棄し、描画から分離した**物理コア**�
 ゲーム画面は `src/theawase/game/`（pygame-ce）。コアの `Snapshot` を読んで描画し、竿の仰角と左右の振り（マウス上下・左右、`App.rod_input`）を入力として渡す。
 魚の絵は `assets/fish/` の切り抜き画像（`game/fishart.py` の `PhotoHeraArtist`、作り直しは `tools/cut_fish_sprites.py`）。
 マウス → 竿角の対応（構え: 手が止まったところを基準にし、構えた後は置き直さない。一時停止）は `game/pointer.py`（描画非依存）。
+iPhone を竿にする操作（C キー・`--phone`）は `game/phone.py`（姿勢 → 竿角、通信の揺らぎのならし。描画・通信に非依存）と `game/phone_server.py`（自己署名の HTTPS でページ `phone_page.html` を配り、POST で受け取る。iOS の Safari は自己署名では WebSocket を拒む）。
+入力系を直すときは `test_hand_trajectories_down_sideways_and_up_together` と `test_phone_trajectories_down_sideways_and_up` を回す。
 ゲーム側に正解タイミングの窓やゲージは持たない（結果は `classify_awase` で物理イベントから決める）。
 
 - フッキング成否は物理量だけで決める（魚の内部タイマーや判定時間窓を書き込まない）。
@@ -28,7 +30,7 @@ theawase                    # ゲーム起動
 theawase-sim --seconds 30   # ヘッドレス実行
 ```
 
-依存: `numpy>=1.24`, `pyyaml>=6.0`, `pygame-ce>=2.4`（`pygame` と同居させない）。
+依存: `numpy>=1.24`, `pyyaml>=6.0`, `segno>=1.5`（iPhone 用の QR）, `pygame-ce>=2.4`（`pygame` と同居させない）。
 画面の確認はヘッドレスでできる: `SDL_VIDEODRIVER=dummy python -m theawase.game --demo --fixed-dt 0.0166667 --frames 600 --screenshot out.png --screenshot-at 300 550`。開発用: `pytest>=7.0`。Python `>=3.10`。
 
 ## アーキテクチャ
