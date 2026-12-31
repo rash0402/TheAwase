@@ -5,17 +5,17 @@ iPhone を竿にして、Mac の TheAwase を操作するアプリです。Bluet
 
 必要なもの: iOS 17 以降の iPhone、Xcode を入れた Mac（Xcode 27 は macOS 26.6 以降）、Apple ID、USB ケーブル。
 
-## 1. Mac にコードを用意する（既存のフォルダには触れない）
+## 1. Mac にコードを用意する
 
-ターミナルで実行します。`TheAwase-rod` という新しい worktree と、その中だけの Python 環境を作ります。
+ターミナルで実行します。作業フォルダは `TheAwase-iphone`（`TheAwase` の worktree）です。
 
 ```bash
-cd ~/local/project_workspace/TheAwase
+cd ~/local/project_workspace/TheAwase-iphone
+git status --short                 # 何か出たら、切り替える前に中身を確かめる
 git fetch origin claude/project-thread-ly373i
-git worktree add ../TheAwase-rod claude/project-thread-ly373i
-cd ../TheAwase-rod
+git switch claude/project-thread-ly373i
 python3 --version                  # 3.10 以上であること
-python3 -m venv .venv
+[ -d .venv ] || python3 -m venv .venv
 .venv/bin/pip install -e .
 open ios/TheAwaseRod.xcodeproj     # Xcode で開く
 ```
@@ -42,7 +42,7 @@ open ios/TheAwaseRod.xcodeproj     # Xcode で開く
 ## 3. 遊ぶ
 
 ```bash
-cd ~/local/project_workspace/TheAwase-rod
+cd ~/local/project_workspace/TheAwase-iphone
 .venv/bin/theawase --phone-app     # 起動後に B キーでも切り替えられる
 ```
 
@@ -72,9 +72,9 @@ Xcode で署名の設定をすると `project.pbxproj` に自分のチームの�
 それ以外に残したい変更がないことを確かめてから消します。
 
 ```bash
-cd ~/local/project_workspace/TheAwase-rod && git status --short
+cd ~/local/project_workspace/TheAwase-iphone && git status --short
 cd ../TheAwase
-git worktree remove --force ../TheAwase-rod
+git worktree remove --force ../TheAwase-iphone
 git branch -d claude/project-thread-ly373i
 ```
 
