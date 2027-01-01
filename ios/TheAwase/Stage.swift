@@ -211,7 +211,8 @@ struct StagePainter {
             path.closeSubpath()
             return path
         }
-        let cut = ay > 1e-6 ? -bottom.y / ay : 0  // 水面を横切る所
+        // 水面を横切る所。これより下端の側が水中。合わせで先が足より深く引き込まれている間は、全体の高さで決める
+        let cut = ay > 1e-6 ? -bottom.y / ay : (top.y + bottom.y < 0 ? length : 0)
         // 沈んだウキは水中にうっすら見える（深いほど薄い）。トップの先が水面を割ったら現れる
         let ghost = min(max((0.01 - top.y) / 0.01, 0), 1)
         if ghost > 0 {
