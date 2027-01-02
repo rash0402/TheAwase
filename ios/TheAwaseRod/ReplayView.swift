@@ -184,7 +184,6 @@ struct WaterCanvas: View {
 
     /// 絵の読み込み方。アプリは画像カタログから、Mac で画面を画像にする道具はファイルから
     static var picture: (String) -> Image = { Image($0) }
-    private static let length: CGFloat = 0.35  // 魚の全長 [m]（core/params.py の fish.length）
 
     var body: some View {
         Canvas { c, size in
@@ -225,7 +224,7 @@ struct WaterCanvas: View {
 
     private func draw(_ f: Replay.Fish, _ context: GraphicsContext, _ lens: Lens) {
         var c = context
-        let half = Self.length / 2
+        let half = f.length / 2, grown = f.length / Replay.usualLength
         let dx = f.center.x - f.mouth.x, dy = f.center.y - f.mouth.y
         // 魚が奥や手前を向くと横の長さは縮むが、頭の上げ下げは縮まない
         let pitch = asin(min(max(dy / half, -1), 1))
@@ -234,10 +233,10 @@ struct WaterCanvas: View {
         c.translateBy(x: p.x, y: p.y)
         if dx < 0 { c.scaleBy(x: -1, y: 1) }
         c.rotate(by: .radians(-pitch))
-        let w = Self.length * lens.scale
+        let w = f.length * lens.scale
         // 絵の寸法と口先の高さ（assets/fish/hera_sprites.json。幅に対する比）
         for (name, height, nose, alpha) in [("hera_side", 518.0 / 900, 276.5 / 900, 1.0),
-                                            ("hera_suck", 526.0 / 900, 279.5 / 900, min(max((f.gape - 0.005) / 0.008, 0), 1))]
+                                            ("hera_suck", 526.0 / 900, 279.5 / 900, min(max((f.gape / grown - 0.005) / 0.008, 0), 1))]
         where alpha > 0 {
             c.opacity = alpha
             c.draw(Self.picture(name), in: CGRect(x: 0, y: -nose * w, width: w * width, height: height * w))

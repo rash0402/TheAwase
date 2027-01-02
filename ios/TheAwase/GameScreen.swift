@@ -13,10 +13,11 @@ enum RodInputKind: String, CaseIterable, Identifiable {
 }
 
 enum Knob: String, CaseIterable, Identifiable {
-    case activity, intake, hold
+    case count, activity, intake, hold
     var id: String { rawValue }
     var name: String {
         switch self {
+        case .count: return "寄ってくる数"
         case .activity: return "活性"
         case .intake: return "吸い込みの時間"
         case .hold: return "咥えている時間"
@@ -45,6 +46,8 @@ struct GameState: Equatable {
     var input = RodInputKind.tilt
     var hits = 0
     var strikes = 0
+    var size = 0.0  // 今釣れた魚の体長 [m]
+    var best = 0.0  // これまでで一番大きい魚 [m]
     var baitGone = false
     var result: GameResult?
     var replay: Replay?
@@ -91,11 +94,15 @@ struct GameScreen<Water: View>: View {
         }
     }
 
+    private var best: String { state.best > 0 ? "（最大 \(cm(state.best))）" : "" }
+
+    private func cm(_ m: Double) -> String { String(format: "%.0f cm", m * 100) }
+
     private var play: some View {
         VStack(spacing: 0) {
             HStack(alignment: .top) {
                 if state.strikes > 0 || state.hits > 0 {
-                    Text("釣果 \(state.hits) 枚　合わせ \(state.strikes) 回")
+                    Text("釣果 \(state.hits) 枚\(best)　合わせ \(state.strikes) 回")
                         .font(Ink.text(.footnote).monospacedDigit())
                         .foregroundStyle(Ink.paper.opacity(0.65))
                         .padding(.top, 14)
@@ -173,7 +180,7 @@ struct GameScreen<Water: View>: View {
                 Text(r.caught ? "釣れた！" : r.title)
                     .font(Ink.mincho(32)).foregroundStyle(r.caught ? Ink.gold : Ink.paper)
                 Spacer()
-                if r.caught { Text("\(state.hits) 枚目").font(Ink.mincho(20)).foregroundStyle(Ink.gold) }
+                if r.caught { Text("\(cm(state.size))　\(state.hits) 枚目").font(Ink.mincho(20)).foregroundStyle(Ink.gold) }
             }
             Text(r.caught ? r.title + "　" + r.note : r.note).font(Ink.text(.callout))
             VStack(alignment: .leading, spacing: 3) {
@@ -241,7 +248,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("魚")
                 } footer: {
-                    Text("咥えている時間を長くすると、合わせやすくなります。")
+                    Text("寄ってくる数は次の投から変わり、投ごとに 1 尾からこの数までで決まります。咥えている時間を長くすると、合わせやすくなります。")
                 }
                 Section("手応え") {
                     Toggle("振動", isOn: $hapticsOn)
@@ -272,6 +279,7 @@ struct SettingsSheet: View {
 
     private func label(_ knob: Knob, _ v: Double) -> String {
         switch knob {
+        case .count: return v < 1.5 ? "1 尾" : String(format: "最大 %.0f 尾", v)
         case .activity: return String(format: "%.1f ", v) + (v < 0.34 ? "低い" : v > 0.66 ? "高い" : "ふつう")
         case .intake: return String(format: "%.2f 秒", v)
         case .hold: return v < 0.5 ? "短い" : v >= 1 ? "長い" : "ふつう"  // 基準値で、実際に咥えている秒数とは違う

@@ -34,6 +34,7 @@ typedef struct {
     bool bait_gone; /* 両方のハリからエサが落ちた */
     bool landed; /* 口掛かりの後（物理は止まっている） */
     int hits, strikes;
+    double fish_length, fish_mass; /* 釣れた魚 [m], [kg]。landed のときだけ */
 } TAView;
 
 typedef struct { double length, r_bottom, r_top; bool is_top; } TASegment;
@@ -70,7 +71,7 @@ double ta_result_yaw(const TAGame *g);
 /* 振り返り（Replay.swift と同じ形式）の長さを返し、out に書く。決まる前は 0 */
 size_t ta_replay(const TAGame *g, uint8_t *out, size_t capacity);
 
-typedef enum { TA_ACTIVITY = 0, TA_INTAKE = 1, TA_HOLD = 2 } TAKnob;
+typedef enum { TA_ACTIVITY = 0, TA_INTAKE = 1, TA_HOLD = 2, TA_FISH_COUNT = 3 } TAKnob;
 TASetting ta_setting(const TAGame *g, TAKnob knob);
 double ta_set(TAGame *g, TAKnob knob, double value);
 

@@ -86,6 +86,22 @@ template <class F> void visit(FishParams& p, F&& f) {
     f("turn_rate", p.turn_rate, "rad/s");
     f("track_gain", p.track_gain, "1/s");
 }
+struct SizeParams {
+    double length_median = 0.3;
+    double length_logsigma = 0.15;
+    double length_min = 0.2;
+    double length_max = 0.45;
+    double flow_exponent = 0.78;
+    double gape_time_exponent = 0.31;
+};
+template <class F> void visit(SizeParams& p, F&& f) {
+    f("length_median", p.length_median, "m");
+    f("length_logsigma", p.length_logsigma, "-");
+    f("length_min", p.length_min, "m");
+    f("length_max", p.length_max, "m");
+    f("flow_exponent", p.flow_exponent, "-");
+    f("gape_time_exponent", p.gape_time_exponent, "-");
+}
 struct SuctionParams {
     double gape_rest = 0.005;
     double gape_max = 0.015;
@@ -563,6 +579,7 @@ struct ContactParams {
     double front_alarm_prob = 0.5;
     double release_grace = 0.5;
     double side_normal_cos = 0.2;
+    double fish_stiffness = 30.0;
 };
 template <class F> void visit(ContactParams& p, F&& f) {
     f("enabled", p.enabled, "-");
@@ -571,6 +588,7 @@ template <class F> void visit(ContactParams& p, F&& f) {
     f("front_alarm_prob", p.front_alarm_prob, "-");
     f("release_grace", p.release_grace, "s");
     f("side_normal_cos", p.side_normal_cos, "-");
+    f("fish_stiffness", p.fish_stiffness, "N/m");
 }
 struct ThroatParams {
     bool enabled = true;
@@ -609,6 +627,7 @@ template <class F> void visit(SimParams& p, F&& f) {
 struct CoreParams {
     EnvParams env;
     FishParams fish;
+    SizeParams size;
     SuctionParams suction;
     HoldParams hold;
     ExpelParams expel;
@@ -629,6 +648,7 @@ struct CoreParams {
 template <class F> void visit_groups(CoreParams& p, F&& f) {
     f("env", p.env);
     f("fish", p.fish);
+    f("size", p.size);
     f("suction", p.suction);
     f("hold", p.hold);
     f("expel", p.expel);
@@ -647,7 +667,7 @@ template <class F> void visit_groups(CoreParams& p, F&& f) {
     f("sim", p.sim);
 }
 inline const std::vector<std::string>& positive_params() {
-    static const std::vector<std::string> v{"bait.density", "bait.diameter", "bait.dissolve_flow_ref", "env.g", "env.nu_w", "env.rho_w", "expel.duration", "fish.body_depth", "fish.body_width", "fish.count", "fish.frontal_area", "fish.length", "fish.mass", "fish.mouth_offset", "fish.yaw_inertia", "float.mark_spacing", "groundbait.density", "groundbait.diameter_median", "groundbait.max_parcels", "groundbait.parcel_volume", "groundbait.update_interval", "hold.T_hold_median", "hold.gape_hold", "hook.density", "hook.gap", "hook.mass", "hook.seat_depth", "hook.shank_length", "hook.wire_diameter", "line.E", "line.air_length", "line.float_to_sinker", "line.main_break", "line.main_density", "line.main_diameter", "line.main_links", "line.sinker_density", "line.sinker_mass", "line.tippet_break", "line.tippet_diameter", "line.tippet_length", "line.tippet_upper_length", "rod.f1", "rod.length", "rod.prbm_gamma", "rod.tip_mass_eq", "scent.decay_length", "scent.diffusivity", "sim.dt_phys", "sim.dt_strike", "sim.max_acceleration", "sim.max_angular_acceleration", "sim.max_frame_time", "sim.max_omega_dt", "suction.cavity_length", "suction.cavity_radius", "suction.close_time", "suction.duration", "suction.flow_peak_ratio", "suction.gape_max", "suction.gape_rest", "suction.mouth_width", "suction.t_peak_gape", "tissue.lip_radius", "tissue.tau_s", "tissue.v_sat"};
+    static const std::vector<std::string> v{"bait.density", "bait.diameter", "bait.dissolve_flow_ref", "env.g", "env.nu_w", "env.rho_w", "expel.duration", "fish.body_depth", "fish.body_width", "fish.count", "fish.frontal_area", "fish.length", "fish.mass", "fish.mouth_offset", "fish.yaw_inertia", "float.mark_spacing", "groundbait.density", "groundbait.diameter_median", "groundbait.max_parcels", "groundbait.parcel_volume", "groundbait.update_interval", "hold.T_hold_median", "hold.gape_hold", "hook.density", "hook.gap", "hook.mass", "hook.seat_depth", "hook.shank_length", "hook.wire_diameter", "line.E", "line.air_length", "line.float_to_sinker", "line.main_break", "line.main_density", "line.main_diameter", "line.main_links", "line.sinker_density", "line.sinker_mass", "line.tippet_break", "line.tippet_diameter", "line.tippet_length", "line.tippet_upper_length", "rod.f1", "rod.length", "rod.prbm_gamma", "rod.tip_mass_eq", "scent.decay_length", "scent.diffusivity", "sim.dt_phys", "sim.dt_strike", "sim.max_acceleration", "sim.max_angular_acceleration", "sim.max_frame_time", "sim.max_omega_dt", "size.length_max", "size.length_median", "size.length_min", "suction.cavity_length", "suction.cavity_radius", "suction.close_time", "suction.duration", "suction.flow_peak_ratio", "suction.gape_max", "suction.gape_rest", "suction.mouth_width", "suction.t_peak_gape", "tissue.lip_radius", "tissue.tau_s", "tissue.v_sat"};
     return v;
 }
 

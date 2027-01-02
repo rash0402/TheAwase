@@ -1,5 +1,6 @@
 // 魚: 鉛直面内の剛体（body）・吸い込み・行動層。式と出典は src/theawase/core/fish/body.py。
 #pragma once
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -81,6 +82,8 @@ struct MouthContents {
 
 struct Fish {
     std::string name;
+    std::shared_ptr<const CoreParams> params;  // この魚の体長に直した値（for_length）
+    double bearing = 0;  // 寄ってくる方位（0 が沖、+ が釣り人から見て右）
     FishBody body;
     Suction suction;
     HeraBrain brain;

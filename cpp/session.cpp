@@ -116,15 +116,54 @@ std::optional<double> AwaseDetector::feed(double t, double angle, double yaw) {
 GameSession::GameSession(const CoreParams& p, const SessionConfig& c, int64_t seed)
     : base_(p), cfg_(c), seed_(seed), activity_(clampd(c.activity, 0.0, 1.0)), intake_(round3(p.suction.duration + p.suction.close_time)),
       hold_(p.hold.T_hold_median), intake_lo_(std::min(c.intake_time_min, intake_)), intake_hi_(std::max(c.intake_time_max, intake_)),
-      hold_lo_(std::min(c.hold_time_min, hold_)), hold_hi_(std::max(c.hold_time_max, hold_)), detector_(c) {
+      hold_lo_(std::min(c.hold_time_min, hold_)), hold_hi_(std::max(c.hold_time_max, hold_)), fish_count_max_(c.fish_count_max), detector_(c) {
     if (intake_lo_ <= p.suction.close_time) throw std::runtime_error("session.intake_time_min は suction.close_time より大きい値が必要です");
     new_round();
+}
+
+/// この投に寄る魚の数と体長。数も大きさも変えない設定なら false
+bool GameSession::draw_fish(int64_t seed) {
+    lengths_.clear();
+    const int n_max = std::max(int(fish_count_max_), 1);
+    if (n_max == 1 && !cfg_.fish_size_varies) return false;
+    const SizeParams& z = base_.size;
+    Rng rng(std::vector<uint64_t>{uint64_t(seed), 0x5C00});
+    const int n = 1 + int(rng.random() * n_max);
+    for (int i = 0; i < n; ++i)
+        lengths_.push_back(cfg_.fish_size_varies ? clampd(rng.lognormal(std::log(z.length_median), z.length_logsigma), z.length_min, z.length_max)
+                                                 : base_.fish.length);
+    return true;
+}
+
+const Fish& GameSession::nearest_fish() const {
+    const Fish* best = nullptr;
+    double d_best = 0;
+    for (const auto& f : world_->fish) {
+        const V3 m = f->mouth3();
+        const double d = std::min(norm(world_->baits[0].pos - m), norm(world_->baits[1].pos - m));
+        if (!best || d < d_best) {
+            best = &*f;
+            d_best = d;
+        }
+    }
+    return *best;
+}
+
+std::string GameSession::fish_text(int i) const {
+    static const char* kWords[8] = {"沖", "右の沖", "右", "右の手前", "手前", "左の手前", "左", "左の沖"};
+    const auto& all = world_->fish;
+    const Fish& f = *all[size_t(i)];
+    const FishParams& p = f.params->fish;
+    const int k = (int(std::floor(deg(f.bearing) / 45.0 + 0.5)) + 8) % 8;
+    std::string s = fmt("%.0f cm・%.2f kg、%sから来た", p.length * 100.0, p.mass, kWords[k]);
+    return all.size() > 1 ? s + fmt("、%d 尾のうちの 1 尾", int(all.size())) : s;
 }
 
 void GameSession::new_round() {
     CoreParams p = base_;
     p.sim.seed = seed_ + round_;
-    world_ = std::make_unique<World>(p, mood_);
+    const bool school = draw_fish(p.sim.seed);
+    world_ = std::make_unique<World>(p, mood_, true, false, school ? &lengths_ : nullptr);
     world_->set_activity(activity_);
     world_->set_intake_time(intake_);
     world_->set_hold_median(hold_);
@@ -241,7 +280,7 @@ void GameSession::update(double frame_dt, double angle, double yaw) {
         return;
     }
     snap_ = take_snap();
-    if (!w.fish.empty()) state_log_.emplace_back(w.t, w.fish[0]->brain.state);
+    if (!w.fish.empty()) state_log_.emplace_back(w.t, nearest_fish().brain.state);
     if (state_log_.size() > 1200) state_log_.pop_front();
     hand_log_.push_back({w.t, w.rod.hand_angle, w.rod.hand_yaw - rest_yaw_});
     if (hand_log_.size() > 2000) hand_log_.pop_front();
@@ -360,7 +399,9 @@ RoundResult GameSession::make_result(const std::string& kind, double t0, bool st
             r.subtitle = "口の中にあったが、ハリまで力が伝わらなかった";
         }
     }
+    if (hit && hit->fish >= 0 && hit->kind == EventKind::Hooked) caught_ = hit->fish;
     if (hit) {
+        if (!lengths_.empty() && (hit->kind == EventKind::Hooked || hit->kind == EventKind::Foul)) r.details.push_back(fish_text(hit->fish));
         if (kind == "slipped")
             if (const char* s = slip_text(hit->reason)) r.subtitle = s;
         if (hit->swallowed) r.details.push_back("エサを飲み込まれていた（深掛かり）");
@@ -419,7 +460,9 @@ std::vector<uint8_t> GameSession::replay() const {
         if (g.name == fp.top_segment) top += g.length;
         radius = std::max(radius, std::max(g.r_bottom, g.r_top));
     }
-    u8(1);
+    bool sized = false;  // 版 1 は、すべての魚が体長 0.35 m のとき
+    for (const auto& f : world_->fish) sized |= f->params->fish.length != 0.35;
+    u8(sized ? 2 : 1);
     u8(double(rec_[0].fish.size()));
     u16(long(rec_.size()));
     u16(result_->struck ? ms(result_->t_start) : kNoAwase);
@@ -427,6 +470,8 @@ std::vector<uint8_t> GameSession::replay() const {
     u16(std::lround((all - foot - top) * 1e4));
     u16(std::lround(fp.mark_spacing * 1e4));
     u8(radius * 1e4);
+    if (sized)
+        for (const auto& f : world_->fish) u8(f->params->fish.length / 2e-3);
     for (const auto& s : rec_) {
         u16(ms(s.t));
         xy(s.top.x, s.top.y);

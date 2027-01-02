@@ -39,6 +39,7 @@ struct StageFrame {
     var settled = 0.0  // 結果が出た後、ウキの全体が収まる縮尺へ寄せる割合（0〜1）
     var landed: Double?  // 口掛かりからの時間 [s]
     var side = 1.0  // 魚を寄せる向き
+    var fish = 0.35  // 釣れた魚の体長 [m]
 
     private var lastRipple = -1.0
 
@@ -62,6 +63,7 @@ struct StageFrame {
                 side = yaw < -0.05 ? -1 : 1
                 for k in 0..<3 { ripples.append(Ripple(x: v.top_x, start: v.t + 0.12 * Double(k), strength: 1)) }
             }
+            fish = v.fish_length
             landed = (landed ?? 0) + dt
             // 走るウキと、その後に浮く魚を真ん中で見せる
             let x = camera.x ?? v.top_x
@@ -262,7 +264,7 @@ struct StagePainter {
         guard up > 0 else { return }
         var fish = c
         fish.opacity = ease
-        let w = size.width * 0.80, h = w * 518 / 900
+        let w = size.width * min(0.80 * frame.fish / 0.35, 1), h = w * 518 / 900
         fish.translateBy(x: size.width / 2 + frame.side * 14 * exp(-t), y: line + 12 + 70 * (1 - ease) + 3 * sin(t * 2.2))
         fish.scaleBy(x: -frame.side, y: 1)
         fish.rotate(by: .degrees(4 * sin(t * 1.7)))

@@ -50,6 +50,10 @@ class SessionConfig:
     hold_time_min: float = 0.25
     hold_time_max: float = 2.0
     hold_time_step: float = 0.25
+    # 1 投に寄る魚の数は 1〜fish_count_max 尾から同じ確率で選ぶ。計算は数にほぼ比例して重くなるので、Mac 版（Python）の既定は 1 尾
+    fish_count_max: float = 1
+    # 魚ごとに大きさを変える（分布は物理パラメータの size、調査メモ §7.34）。Mac 版の画面の魚の絵の大きさは変わらない
+    fish_size_varies: bool = False
 
 
 class Phase(enum.Enum):
@@ -107,6 +111,12 @@ def direction_text(lift: float, yaw: float) -> str:
     if a < 70.0:
         return f"{side}斜め上（{a:.0f}°）"
     return f"{side}（横）"
+
+
+def bearing_text(bearing: float) -> str:
+    """寄ってきた方位の言葉。bearing は沖を 0、釣り人から見て右を正とする水平角 [rad]。"""
+    words = ("沖", "右の沖", "右", "右の手前", "手前", "左の手前", "左", "左の沖")
+    return words[int(math.floor(math.degrees(bearing) / 45.0 + 0.5)) % 8]
 
 
 class AwaseDetector:
@@ -202,12 +212,27 @@ class GameSession:
             raise ValueError(f"session.intake_time_min は suction.close_time（{sp.close_time} s）より大きい値で書いてください（{self.cfg.intake_time_min!r}）")
         self.hold_time = self.base_params.hold.T_hold_median  # 咥えている時間の基準 [s]（投をまたいで持ち越す）
         self.hold_time_range = (min(self.cfg.hold_time_min, self.hold_time), max(self.cfg.hold_time_max, self.hold_time))
+        self.fish_count_max = self.cfg.fish_count_max  # 1 投に寄る魚の数の上限（次の投から効く）
         self._new_round()
 
     # ------------------------------------------------------------------
+    def _draw_fish(self, seed: int) -> list[float] | None:
+        """この投に寄る魚の体長 [m]。数も大きさも変えない設定なら None（物理パラメータの fish.count 尾）。"""
+        n_max, sz = max(int(self.fish_count_max), 1), self.base_params.size
+        if n_max == 1 and not self.cfg.fish_size_varies:
+            return None
+        rng = np.random.default_rng([seed, 0x5C00])  # 物理・行動の乱数列とは別
+        n = 1 + int(rng.random() * n_max)
+        if not self.cfg.fish_size_varies:
+            return [self.base_params.fish.length] * n
+        return [min(max(float(rng.lognormal(math.log(sz.length_median), sz.length_logsigma)), sz.length_min), sz.length_max)
+                for _ in range(n)]
+
     def _new_round(self) -> None:
-        p = self.base_params.override({"sim": {"seed": self.seed + self.round_no}})
-        self.world = World(p, mood=self.mood)
+        seed = self.seed + self.round_no
+        p = self.base_params.override({"sim": {"seed": seed}})
+        self.fish_lengths = self._draw_fish(seed)
+        self.world = World(p, mood=self.mood, lengths=self.fish_lengths)
         self.world.set_activity(self.activity)
         self.world.set_intake_time(self.intake_time)
         self.world.set_hold_median(self.hold_time)
@@ -246,6 +271,11 @@ class GameSession:
         self.hold_time = round(min(max(seconds, lo), hi), 3)
         self.world.set_hold_median(self.hold_time)
         return self.hold_time
+
+    def set_fish_count_max(self, n: float) -> float:
+        """1 投に寄る魚の数の上限を変える。次の投から効く。"""
+        self.fish_count_max = float(min(max(round(n), 1), 5))
+        return self.fish_count_max
 
     def recast(self) -> None:
         """回収して打ち返す（毎回新しいエサを付けて新しい 1 投）。"""
@@ -301,7 +331,7 @@ class GameSession:
             return self.snapshot
         self.snapshot = snap
         if w.fish:
-            self._state_log.append((w.t, w.fish[0].state_name))
+            self._state_log.append((w.t, self._nearest_fish().state_name))
         self._hand_log.append((w.t, w.rod.hand_angle, w.rod.hand_yaw - self.rest_yaw))
 
         if self.phase is Phase.FISHING:
@@ -357,6 +387,13 @@ class GameSession:
             log.warning("加速度の安全ガードが %d 回作動しました（シード %d）", self.world.guard_trips, self.world.params.sim.seed)
 
     # ------------------------------------------------------------------
+    def _nearest_fish(self):
+        """口がエサに最も近い魚（複数いるとき、合わせの相手とみなす）。"""
+        w = self.world
+        if len(w.fish) == 1:
+            return w.fish[0]
+        return min(w.fish, key=lambda f: min(float(np.linalg.norm(b.pos - w.mouth3(f))) for b in w.baits))
+
     def _fish_state_at(self, t: float) -> str | None:
         st = None
         for tt, s in self._state_log:
@@ -407,6 +444,8 @@ class GameSession:
                 title, sub = "合わせが届かなかった", "口の中にあったが、ハリまで力が伝わらなかった"
         if hit is not None:
             d = hit.detail
+            if self.fish_lengths is not None and ev_kind in ("hooked", "foul"):
+                details.append(self._fish_text(d["fish"]))
             if kind == "slipped":
                 sub = SLIP_TEXT.get(str(d.get("reason") or "").split("(")[0], sub)
             if d.get("swallowed"):
@@ -430,6 +469,14 @@ class GameSession:
             details.append(amount)
             details.append(f"合わせの向き: {direction_text(lift, yaw)}")
         return RoundResult(kind, t0, title, sub, details, lift, yaw, struck)
+
+    def _fish_text(self, name: str) -> str:
+        """掛かった魚の大きさと、寄ってきた方向（結果の後にだけ出す）。"""
+        fish = self.world.fish
+        f = next(x for x in fish if x.name == name)
+        fp = f.params.fish
+        others = f"、{len(fish)} 尾のうちの 1 尾" if len(fish) > 1 else ""
+        return f"{fp.length * 100:.0f} cm・{fp.mass:.2f} kg、{bearing_text(f.bearing)}から来た{others}"
 
     def _awase_motion(self, t0: float) -> tuple[float, float]:
         """合わせ開始 t0 から今までに竿を立てた量と左右に振った量（開始時の角度からの最大の変化）。"""

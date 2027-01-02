@@ -11,6 +11,9 @@ namespace theawase {
 /// base に JSON を重ねて返す。読めなければ std::runtime_error（項目名つきの日本語）
 CoreParams load_params_json(const std::string& text, const CoreParams& base = CoreParams());
 
+/// 体長 length の魚 1 尾ぶんの値（params.py の for_length）
+CoreParams for_length(const CoreParams& base, double length);
+
 /// 操作の設定（params/game.yaml と同じ項目。物理ではない）
 struct GameConfig {
     InputConfig input;

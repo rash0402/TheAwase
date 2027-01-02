@@ -6,6 +6,8 @@ import Foundation
 
 struct Replay: Equatable {
     static let version: UInt8 = 1
+    static let sized: UInt8 = 2  // 頭の直後に、魚ごとの体長（1 バイト、2 mm 単位）が付く版。大きさが基準と違うときだけ送られる
+    static let usualLength = 0.35  // 版 1 の魚の体長 [m]（core/params.py の fish.length）
     static let headSize = 13
     static let frameSize = 16
     static let baitSize = 6
@@ -30,6 +32,7 @@ struct Replay: Equatable {
         var mouth: CGPoint
         var center: CGPoint
         var gape: Double  // [m]
+        var length = Replay.usualLength  // [m]
     }
 
     /// ある瞬間のウキと水中。位置は [m]、x は沖向き、y は水面から上向き
@@ -67,13 +70,15 @@ struct Replay: Equatable {
             let x = i16() * Self.unit
             return CGPoint(x: x, y: i16() * Self.unit)
         }
-        guard b.count >= Self.headSize, u8() == Self.version else { return nil }
+        guard b.count >= Self.headSize, b[0] == Self.version || b[0] == Self.sized else { return nil }
+        let varied = u8() == Self.sized
         let fishCount = Int(u8()), count = Int(u16())
         let awaseTime = u16()
         guard count >= 2,
-              b.count == Self.headSize + count * (Self.frameSize + 2 * Self.baitSize + fishCount * Self.fishSize)
+              b.count == Self.headSize + (varied ? fishCount : 0) + count * (Self.frameSize + 2 * Self.baitSize + fishCount * Self.fishSize)
         else { return nil }
         shape = Shape(foot: Double(u16()) * 1e-4, body: Double(u16()) * 1e-4, mark: Double(u16()) * 1e-4, radius: Double(u8()) * 1e-4)
+        let lengths = (0..<fishCount).map { _ in varied ? Double(u8()) * 2e-3 : Self.usualLength }
         var list: [Scene] = []
         for _ in 0..<count {
             var s = Scene(time: Double(u16()) / 1000, top: point(), bottom: point(), sinker: point(), marks: i16() / 100,
@@ -81,8 +86,8 @@ struct Replay: Equatable {
             for _ in 0..<2 {
                 s.baits.append(Bait(pos: point(), diameter: Double(u8()) * 1e-4, state: BaitState(rawValue: u8()) ?? .free))
             }
-            for _ in 0..<fishCount {
-                s.fish.append(Fish(mouth: point(), center: point(), gape: Double(u8()) * Self.unit))
+            for length in lengths {
+                s.fish.append(Fish(mouth: point(), center: point(), gape: Double(u8()) * Self.unit, length: length))
             }
             list.append(s)
         }

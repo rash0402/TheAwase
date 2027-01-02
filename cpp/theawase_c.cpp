@@ -130,6 +130,10 @@ TAView ta_view(const TAGame* g) {
     v.landed = s.landed();
     v.hits = s.hits();
     v.strikes = s.attempts();
+    if (const Fish* f = s.caught()) {
+        v.fish_length = f->params->fish.length;
+        v.fish_mass = f->params->fish.mass;
+    }
     return v;
 }
 int ta_segments(const TAGame* g, TASegment* out, int cap) {
@@ -161,9 +165,11 @@ TASetting ta_setting(const TAGame* g, TAKnob k) {
     if (k == TA_ACTIVITY) return {s.activity(), 0.0, 1.0, c.activity_step};
     // 物理パラメータの値がバーの範囲の外なら、その値まで広げてある
     if (k == TA_INTAKE) return {s.intake_time(), std::min(c.intake_time_min, s.intake_time()), std::max(c.intake_time_max, s.intake_time()), c.intake_time_step};
+    if (k == TA_FISH_COUNT) return {s.fish_count_max(), 1.0, 5.0, 1.0};
     return {s.hold_time(), std::min(c.hold_time_min, s.hold_time()), std::max(c.hold_time_max, s.hold_time()), c.hold_time_step};
 }
 double ta_set(TAGame* g, TAKnob k, double v) {
     if (k == TA_ACTIVITY) return g->s->set_activity(v);
+    if (k == TA_FISH_COUNT) return g->s->set_fish_count_max(v);
     return k == TA_INTAKE ? g->s->set_intake_time(v) : g->s->set_hold_time(v);
 }

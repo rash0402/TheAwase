@@ -54,9 +54,9 @@ def test_wake_ring_emitted_backwards_then_advects_and_decays():
     f.plane = FishPlane(0.0, float(f.body.pos[0]))
     f.body.psi = 0.0
     f.body.vel[:] = [0.1, 0.0]
-    wake = WakeField(p.wake, p.fish, p.env.rho_w)
+    wake = WakeField(p.wake, p.env.rho_w)
     thrust = np.array([0.02, 0.0])  # +x へ泳ぐ推力
-    period = 0.5 / wake.tail_beat_frequency(0.1)
+    period = 0.5 / wake.tail_beat_frequency(0.1, p.fish.length)
     h = 1e-3
     for _ in range(int(period / h) + 2):
         wake.accumulate(f, thrust, h)

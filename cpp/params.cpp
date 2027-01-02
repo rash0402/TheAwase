@@ -233,6 +233,36 @@ GameConfig load_game_json(const std::string& text, const GameConfig& base) {
     return c;
 }
 
+CoreParams for_length(const CoreParams& base, double length) {
+    CoreParams p = base;
+    if (length == base.fish.length) return p;
+    const double k = length / base.fish.length, k2 = k * k, k3 = k * k * k;
+    FishParams& f = p.fish;
+    f.length = length;
+    f.mass *= k3;
+    f.frontal_area *= k2;
+    f.thrust_max *= k2;
+    f.yaw_inertia = f.yaw_inertia * k2 * k3;
+    f.yaw_damping = f.yaw_damping * k2 * k3;
+    f.torque_max *= k3;
+    f.body_depth *= k;
+    f.body_width *= k;
+    f.mouth_offset *= k;
+    SuctionParams& s = p.suction;
+    s.gape_rest *= k;
+    s.gape_max *= k;
+    s.cavity_length *= k;
+    s.cavity_radius *= k;
+    s.protrusion_max *= k;
+    if (s.mouth_width) *s.mouth_width *= k;
+    s.U_max *= std::pow(k, base.size.flow_exponent);
+    s.t_peak_gape *= std::pow(k, base.size.gape_time_exponent);
+    p.throat.slit_height *= k;
+    p.throat.slit_width *= k;
+    p.wake.vent_volume *= k3;
+    return p;
+}
+
 CoreParams load_params_json(const std::string& text, const CoreParams& base) {
     Json root = Parser(text).parse();
     if (root.kind != Json::Object) throw std::runtime_error("パラメータファイルの最上位はマッピングである必要があります");

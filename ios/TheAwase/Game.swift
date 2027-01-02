@@ -177,6 +177,10 @@ final class Game: ObservableObject {
         }
         s.hits = Int(v.hits)
         s.strikes = Int(v.strikes)
+        if v.landed {
+            s.size = v.fish_length
+            s.best = max(s.best, v.fish_length)
+        }
         s.baitGone = v.bait_gone
         if s != state { state = s }
     }
@@ -234,6 +238,7 @@ private struct Meter {
 extension Knob {
     var core: TAKnob {
         switch self {
+        case .count: return TA_FISH_COUNT
         case .activity: return TA_ACTIVITY
         case .intake: return TA_INTAKE
         case .hold: return TA_HOLD

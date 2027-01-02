@@ -29,6 +29,8 @@
     "intake_time_step": 0.02,
     "hold_time_min": 0.25,
     "hold_time_max": 2.0,
-    "hold_time_step": 0.25
+    "hold_time_step": 0.25,
+    "fish_count_max": 3.0,
+    "fish_size_varies": true
   }
 }

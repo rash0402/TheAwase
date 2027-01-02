@@ -40,7 +40,8 @@ struct Event {
 
 class World {
   public:
-    explicit World(const CoreParams& params, FishMood mood = {}, bool with_fish = true, bool cast = false);
+    explicit World(const CoreParams& params, FishMood mood = {}, bool with_fish = true, bool cast = false,
+                   const std::vector<double>* lengths = nullptr);  // 魚 1 尾ずつの体長。なければ fish.count 尾
     World(const World&) = delete;
     World& operator=(const World&) = delete;
 
@@ -110,6 +111,7 @@ class World {
     void morison(const Tether& tether, const V3& va, const V3& vb, const V3& pa, const V3& pb, int key, V3& fa, V3& fb);
     bool contact_detour(const V3& pa, const V3& pb, int key, Detour& best);
     void tether_force(Tether& tether, int key, const V3& pa, const V3& va, const V3& pb, const V3& vb, V3& fa, V3& fb);
+    void fish_contact();
     void end_touch(int key, int fish_index);
     Event& emit(EventKind k, int f = -1, int b = -1);
     V3 guard(const V3& v, double limit);
@@ -122,7 +124,7 @@ class World {
     LineState& link(int key, int f) { return links_[size_t(key) * fish.size() + size_t(f)]; }
 
     WakeField wake_;
-    MouthModel mouth_;
+    std::vector<MouthModel> mouths_;  // 魚ごと
     FishMood mood_in_;
     Rng yaw_rng_, contact_rng_;
     double rod_moved_t_ = -1e18;

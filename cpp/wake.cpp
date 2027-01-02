@@ -4,9 +4,10 @@ namespace theawase {
 
 void WakeField::accumulate(Fish& f, V2 thrust, double h) {
     if (!p_.enabled) return;
+    const FishParams& fp = f.params->fish;
     f.wake_j -= thrust * h;
     f.wake_t += h;
-    double amp = p_.tail_amplitude_ratio * fp_.length;
+    double amp = p_.tail_amplitude_ratio * fp.length;
     double freq = clampd(p_.strouhal * hyp(f.body.vel) / std::max(amp, 1e-6), p_.min_beat_frequency, p_.max_beat_frequency);
     if (f.wake_t < 0.5 / freq) return;
     V2 j = f.wake_j;
@@ -14,8 +15,8 @@ void WakeField::accumulate(Fish& f, V2 thrust, double h) {
     f.wake_t = 0.0;
     double mag = hyp(j);
     if (mag < p_.min_impulse) return;
-    V2 tail = f.body.pos - f.body.axis() * (0.5 * fp_.length);
-    rings_.push_back({f.plane.point(tail), f.plane.vec(j), p_.ring_radius_ratio * fp_.body_depth, mag});
+    V2 tail = f.body.pos - f.body.axis() * (0.5 * fp.length);
+    rings_.push_back({f.plane.point(tail), f.plane.vec(j), p_.ring_radius_ratio * fp.body_depth, mag});
     if (rings_.size() > size_t(p_.max_rings)) rings_.erase(rings_.begin());
 }
 
@@ -51,9 +52,9 @@ WakeField::Breath WakeField::breath(const Fish& f, double t) const {
     long sum = 0;
     for (size_t k = 0; k < f.name.size(); ++k) sum += long(f.name[k]) * long(k + 1);
     double phase = double(sum % 97) / 97.0;
-    b.q = p_.vent_volume * p_.vent_frequency * (1.0 - std::cos(2.0 * kPi * p_.vent_frequency * (t + phase / p_.vent_frequency)));
+    b.q = f.params->wake.vent_volume * p_.vent_frequency * (1.0 - std::cos(2.0 * kPi * p_.vent_frequency * (t + phase / p_.vent_frequency)));
     b.mouth = f.mouth3();
-    b.gill = f.plane.point(f.body.mouth() - f.body.axis() * (p_.gill_offset_ratio * fp_.length));
+    b.gill = f.plane.point(f.body.mouth() - f.body.axis() * (p_.gill_offset_ratio * f.params->fish.length));
     return b;
 }
 

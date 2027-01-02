@@ -1,7 +1,9 @@
 """ゲーム進行（描画なし）: アワセ検出・結果判定・打ち返し。"""
 
+import math
 import os
 
+import numpy as np
 import pytest
 
 from theawase.game.session import AwaseDetector, GameSession, Phase, SessionConfig
@@ -450,3 +452,35 @@ def test_catch_text_is_below_result_panel(monkeypatch, underwater):
         assert min(r.top for r in catch) >= panel_bottom
     finally:
         pygame.quit()
+
+
+def test_fish_sizes_and_directions_vary_when_asked():
+    """大きさ・数・来る向きが投ごとに変わる。既定（Mac 版）では変わらない。"""
+    assert GameSession(seed=1).fish_lengths is None
+    s = GameSession(cfg=SessionConfig(fish_count_max=3, fish_size_varies=True), seed=1)
+    sz, counts, lengths, sides = s.base_params.size, set(), [], set()
+    for _ in range(25):
+        counts.add(len(s.world.fish))
+        lengths += [f.params.fish.length for f in s.world.fish]
+        sides |= {f.bearing // (math.pi / 2) for f in s.world.fish}
+        s.recast()
+    assert counts == {1, 2, 3}
+    assert sz.length_min <= min(lengths) < 0.27 and 0.33 < max(lengths) <= sz.length_max
+    assert len(sides) == 4  # 沖・手前・左・右のどこからも来る
+    s.set_fish_count_max(1)
+    s.recast()
+    assert len(s.world.fish) == 1
+
+
+def test_fish_do_not_swim_through_each_other():
+    """同じ所へ重ねて置いた 2 尾は、体の接触で離れる。"""
+    from theawase.core.params import CoreParams
+    from theawase.core.world import World
+
+    w = World(CoreParams(), lengths=[0.3, 0.3])
+    a, b = w.fish
+    b.plane, b.body.pos = a.plane, a.body.pos + np.array([0.0, 0.03])
+    gap = lambda: float(np.linalg.norm(a.plane.point(a.body.pos) - b.plane.point(b.body.pos)))
+    before = gap()
+    w.run(0.5)
+    assert gap() > before + 0.02

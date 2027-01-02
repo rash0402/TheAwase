@@ -97,6 +97,9 @@ def header() -> str:
     return "\n".join(parts)
 
 
+IPHONE_SESSION = {"fish_count_max": 3.0, "fish_size_varies": True}  # Mac 版（params/game.yaml）と変える値。C++ は速いので魚を増やせる
+
+
 def outputs() -> dict[Path, str]:
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d) / "physics.json"
@@ -105,7 +108,7 @@ def outputs() -> dict[Path, str]:
     from theawase.game.config import load_game_config
 
     inp, session = load_game_config(ROOT / "params/game.yaml")
-    game = json.dumps({"input": dataclasses.asdict(inp), "session": dataclasses.asdict(session)}, ensure_ascii=False, indent=2) + "\n"
+    game = json.dumps({"input": dataclasses.asdict(inp), "session": dataclasses.asdict(session) | IPHONE_SESSION}, ensure_ascii=False, indent=2) + "\n"
     include, res = ROOT / "cpp/include/theawase", ROOT / "ios/TheAwase/Resources"
     return {include / "params_gen.hpp": header(), include / "game_gen.hpp": game_header(),
             res / "physics.json": physics, res / "game.json": game}

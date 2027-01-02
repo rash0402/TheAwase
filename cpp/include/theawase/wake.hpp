@@ -9,7 +9,7 @@ namespace theawase {
 class WakeField {
   public:
     WakeField() = default;
-    WakeField(const WakeParams& w, const FishParams& f, double rho) : p_(w), fp_(f), rho_(rho) {}
+    WakeField(const WakeParams& w, double rho) : p_(w), rho_(rho) {}
 
     void accumulate(Fish& f, V2 thrust, double h);
     void step(double h);
@@ -29,7 +29,6 @@ class WakeField {
         double radius, i0;
     };
     WakeParams p_;
-    FishParams fp_;
     double rho_ = 1;
     std::vector<Ring> rings_;
 };

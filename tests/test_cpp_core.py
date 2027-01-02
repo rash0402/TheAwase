@@ -104,13 +104,15 @@ def test_awase_trials_match_python(probe, seed, wait, lift, dur, yaw):
 
 
 @needs_cxx
-def test_session_results_and_replay_match_python(probe):
-    """1 投の結果の文と振り返りのデータ。"""
+@pytest.mark.parametrize("seed, school", [(7, 0), (7, 3)])
+def test_session_results_and_replay_match_python(probe, seed, school):
+    """1 投の結果の文と振り返りのデータ。school > 0 は、大きさの違う魚が最大 school 尾寄る投。"""
     from theawase.game.replay import ReplayRecorder
-    from theawase.game.session import GameSession, Phase
+    from theawase.game.session import GameSession, Phase, SessionConfig
 
-    s, rec = GameSession(CoreParams(), seed=7), ReplayRecorder()
-    for r, line in enumerate(probe("session", 7, 3.0, 2)):
+    cfg = SessionConfig(fish_count_max=school, fish_size_varies=True) if school else SessionConfig()
+    s, rec = GameSession(CoreParams(), cfg, seed=seed), ReplayRecorder()
+    for r, line in enumerate(probe("session", seed, 3.0, 2, school)):
         lift, yaw, dur = 0.2 + 0.1 * (r % 4), (r % 3 - 1) * 0.15, 0.1 + 0.03 * (r % 3)
         n = 0
         while s.phase is not Phase.RESULT:
@@ -157,4 +159,5 @@ def test_c_interface(probe):
 @needs_cxx
 def test_faster_than_real_time(probe):
     """クラウドの 1 コアで実時間の約 60 倍（-O2）。遅い機械でも余裕があること。"""
-    assert float(probe("speed")[0]) > 3.0
+    assert float(probe("speed", 1)[0]) > 3.0
+    assert float(probe("speed", 5)[0]) > 2.0  # 画面で選べる最大の数

@@ -48,6 +48,8 @@ struct SessionConfig {
     double hold_time_min = 0.25;
     double hold_time_max = 2.0;
     double hold_time_step = 0.25;
+    double fish_count_max = 1;
+    bool fish_size_varies = false;
 };
 template <class F> void visit(SessionConfig& p, F&& f) {
     f("trigger_rise", p.trigger_rise, "-");
@@ -68,9 +70,11 @@ template <class F> void visit(SessionConfig& p, F&& f) {
     f("hold_time_min", p.hold_time_min, "-");
     f("hold_time_max", p.hold_time_max, "-");
     f("hold_time_step", p.hold_time_step, "-");
+    f("fish_count_max", p.fish_count_max, "-");
+    f("fish_size_varies", p.fish_size_varies, "-");
 }
 inline const std::vector<std::string>& game_positive() {
-    static const std::vector<std::string> v{"activity_step", "angle_max_offset", "eval_time", "hold_time_max", "hold_time_min", "hold_time_step", "intake_time_max", "intake_time_min", "intake_time_step", "phone_gain", "phone_port", "sensitivity", "trigger_rise", "trigger_window"};
+    static const std::vector<std::string> v{"activity_step", "angle_max_offset", "eval_time", "fish_count_max", "hold_time_max", "hold_time_min", "hold_time_step", "intake_time_max", "intake_time_min", "intake_time_step", "phone_gain", "phone_port", "sensitivity", "trigger_rise", "trigger_window"};
     return v;
 }
 inline const std::vector<std::string>& game_non_negative() {

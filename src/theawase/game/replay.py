@@ -7,6 +7,7 @@
             ウキの足・胴の長さ・1 目盛り [0.1 mm], 胴の半径 [0.1 mm]
     コマ    時刻 [ms], ウキの上端と下端, オモリ, 目盛り × 100,
             エサ 2 つ（ハリの位置, 直径 [0.1 mm], 状態）, 魚ごとに（口, 体の中心, 口の開き [0.2 mm]）
+版 2 は、見出しの直後に魚ごとの体長 [2 mm] が加わる。版 1 は、すべての魚が REFERENCE_LENGTH のとき（古い竿アプリでも読める）。
 位置は (x, y)。単位は 0.2 mm、x は最初のコマのウキの上端から、y は水面から上向き。
 """
 
@@ -18,6 +19,9 @@ import struct
 from theawase.game.session import GameSession, Phase
 
 VERSION = 1
+VERSION_SIZED = 2
+REFERENCE_LENGTH = 0.35  # 版 1 の魚の体長 [m]
+LENGTH_UNIT = 2e-3
 BEFORE = 2.5  # 合わせの何秒前から見せるか [s]
 RATE = 30.0  # コマの数 [1/s]
 UNIT = 2e-4  # 位置の単位 [m]
@@ -88,8 +92,12 @@ class ReplayRecorder:
         top = sum(g.length for g in p.segments if g.name == p.top_segment)
         body = sum(g.length for g in p.segments) - foot - top
         radius = max(max(g.r_bottom, g.r_top) for g in p.segments)
-        out = [HEAD.pack(VERSION, n_fish, len(snaps), ms(s.result.t_start) if s.result.struck else NO_AWASE,
+        lengths = [f.params.fish.length for f in s.world.fish]
+        sized = any(x != REFERENCE_LENGTH for x in lengths)
+        out = [HEAD.pack(VERSION_SIZED if sized else VERSION, n_fish, len(snaps), ms(s.result.t_start) if s.result.struck else NO_AWASE,
                          round(foot * 1e4), round(body * 1e4), round(p.mark_spacing * 1e4), _u8(radius * 1e4))]
+        if sized:
+            out.append(bytes(_u8(x / LENGTH_UNIT) for x in lengths))
         xy = lambda q: (_q(q[0] - x0), _q(q[1]))
         for a in snaps:
             marks = min(max(round(a.float_exposure_marks * 100), -32767), 32767)

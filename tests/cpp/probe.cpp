@@ -85,8 +85,14 @@ static void bite(CoreParams p, char** a) {
 }
 
 /// GameSession を 60 コマ/s で進め、投ごとに wait 秒で合わせる。結果の文と振り返りを出す
+/// a[3] > 0 なら、1 投に最大 a[3] 尾、大きさも変える
 static void session(const CoreParams& p, char** a) {
-    GameSession s(p, SessionConfig{}, std::atoi(a[0]));
+    SessionConfig c;
+    if (std::atoi(a[3]) > 0) {
+        c.fish_count_max = std::atoi(a[3]);
+        c.fish_size_varies = true;
+    }
+    GameSession s(p, c, std::atoi(a[0]));
     const double wait = std::atof(a[1]);
     for (int r = 0; r < std::atoi(a[2]); ++r) {
         const double lift = 0.2 + 0.1 * (r % 4), yaw = (r % 3 - 1) * 0.15, dur = 0.1 + 0.03 * (r % 3);
@@ -155,8 +161,9 @@ static int api(const char* physics, const char* game) {
     return 0;
 }
 
-static void speed(CoreParams p) {
-    World w(p, {}, true, true);
+static void speed(CoreParams p, int count) {
+    const std::vector<double> lengths(size_t(count), 0.3);
+    World w(p, {}, true, true, &lengths);
     auto t0 = std::chrono::steady_clock::now();
     w.run(10.0);
     std::printf("%.1f\n", 10.0 / std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
@@ -181,7 +188,7 @@ int main(int argc, char** argv) {
         else if (mode == "bite") bite(p, argv + 3);
         else if (mode == "session") session(p, argv + 3);
         else if (mode == "hand") hand();
-        else if (mode == "speed") speed(p);
+        else if (mode == "speed") speed(p, std::atoi(argv[3]));
         else if (mode == "natural") natural(p, argv + 3);
         else if (mode == "api") return api(physics.c_str(), read((std::string(argv[1]) + "/game.json").c_str()).c_str());
         else return 9;

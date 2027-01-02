@@ -35,7 +35,7 @@ const char* event_name(EventKind k) {
     return "?";
 }
 
-World::World(const CoreParams& params_, FishMood mood, bool with_fish, bool cast) : params(params_), mood_in_(mood) {
+World::World(const CoreParams& params_, FishMood mood, bool with_fish, bool cast, const std::vector<double>* lengths) : params(params_), mood_in_(mood) {
     const CoreParams& p = params;
     const EnvParams& env = p.env;
     const LineParams& L = p.line;
@@ -94,24 +94,27 @@ World::World(const CoreParams& params_, FishMood mood, bool with_fish, bool cast
         else b.pos = sinker.pos - V3{0.0, harisu_length[i] + (b.mass() - rho * b.volume()) * env.g / harisu[i].stiffness, 0.0};
     }
 
-    wake_ = WakeField(p.wake, p.fish, rho);
-    mouth_ = MouthModel(p);
+    wake_ = WakeField(p.wake, rho);
     yaw_rng_ = Rng(std::vector<uint64_t>{seed, 0x7A77});
     contact_rng_ = Rng(std::vector<uint64_t>{seed, 0xC0A7});
     if (with_fish) {
         const V3 lower = baits[1].pos;
         Rng home_rng(std::vector<uint64_t>{seed, 0x40AE});
         Rng side_rng(std::vector<uint64_t>{seed, 0x51DE});
-        for (int i = 0; i < int(p.fish.count); ++i) {
+        const int count = lengths ? int(lengths->size()) : int(p.fish.count);
+        for (int i = 0; i < count; ++i) {
             auto f = std::make_unique<Fish>();
             f->name = "fish" + std::to_string(i);
+            f->params = std::make_shared<const CoreParams>(for_length(p, lengths ? (*lengths)[size_t(i)] : p.fish.length));
+            const CoreParams& own = *f->params;
+            mouths_.emplace_back(own);
             f->rng = Rng(rng.integer63());
-            f->body = FishBody(p.fish, env);
-            f->suction = Suction(p.suction, p.hold, p.expel);
+            f->body = FishBody(own.fish, env);
+            f->suction = Suction(own.suction, own.hold, own.expel);
             f->brain = HeraBrain(p.behavior, p.hold, &f->rng, env.water_temp, mood.caution_extra);
             const double side = side_rng.random() < p.fish.near_side_prob ? -1.0 : 1.0;
             f->home = lower.xy() + V2{side * p.fish.home_offset[0], p.fish.home_offset[1]} + V2{0.0, -0.05 * i + mood.rise};
-            if (i > 0 && p.fish.home_spread > 0.0) {
+            if ((i > 0 || lengths) && p.fish.home_spread > 0.0) {
                 double ang = home_rng.uniform(0.0, 2.0 * kPi), rad = p.fish.home_spread * std::sqrt(home_rng.random());
                 f->home += V2{std::cos(ang), std::sin(ang)} * rad;
             }
@@ -120,6 +123,8 @@ World::World(const CoreParams& params_, FishMood mood, bool with_fish, bool cast
             f->body.set_psi(std::atan2(to.y, to.x));
             double spread = p.fish.yaw_spread, yaw = spread > 0.0 ? yaw_rng_.uniform(-spread, spread) : 0.0;
             f->plane = FishPlane(yaw, lower.x);
+            const V3 d3 = f->plane.point(f->home) - lower;
+            f->bearing = std::atan2(d3.z, d3.x);
             fish.push_back(std::move(f));
         }
     }
@@ -307,19 +312,56 @@ void World::morison(const Tether& tether, const V3& va, const V3& vb, const V3& 
     }
 }
 
+/// 魚どうしの体の接触（体軸の線分＋太さ）。world.py の _fish_contact と同じ
+void World::fish_contact() {
+    const double k = params.contact.fish_stiffness;
+    if (k <= 0.0) return;
+    for (size_t i = 0; i < fish.size(); ++i) {
+        const Fish& p = *fish[i];
+        const FishParams& fi = p.params->fish;
+        const V3 ci = p.plane.point(p.body.pos), a = p.plane.vec(p.body.axis()) * (0.5 * (fi.length - fi.body_width));
+        for (size_t j = i + 1; j < fish.size(); ++j) {
+            const Fish& q = *fish[j];
+            const FishParams& fj = q.params->fish;
+            const V3 r = ci - q.plane.point(q.body.pos);
+            if (norm(r) > 0.5 * (fi.length + fj.length + fi.body_depth + fj.body_depth)) continue;
+            const V3 b = q.plane.vec(q.body.axis()) * (0.5 * (fj.length - fj.body_width));
+            const double aa = dot(a, a), bb = dot(b, b), ab = dot(a, b), ar = dot(a, r), br = dot(b, r), den = aa * bb - ab * ab;
+            double s = den > 1e-9 * aa * bb ? clampd((ab * br - bb * ar) / den, -1.0, 1.0) : 0.0;
+            const double u = clampd((ab * s + br) / bb, -1.0, 1.0);
+            s = clampd((ab * u - ar) / aa, -1.0, 1.0);
+            V3 n = r + a * s - b * u;
+            double dist = norm(n);
+            if (dist > 1e-9) {
+                n = n / dist;
+            } else {
+                n = {0.0, 1.0, 0.0};
+                dist = 0.0;
+            }
+            const double nv2 = n.y * n.y, nh2 = std::max(1.0 - nv2, 0.0);
+            auto half = [&](const FishParams& f) { return std::sqrt(f.body_width * f.body_width * nh2 + f.body_depth * f.body_depth * nv2); };
+            const double reach = 0.5 * (half(fi) + half(fj));
+            if (dist >= reach) continue;
+            const V3 push = n * (k * (reach - dist));
+            fish_ext_[i].push_back({p.body.pos, p.plane.to_plane(push)});
+            fish_ext_[j].push_back({q.body.pos, q.plane.to_plane(-push)});
+        }
+    }
+}
+
 bool World::contact_detour(const V3& pa, const V3& pb, int key, Detour& best) {
     const ContactParams& cp = params.contact;
     if (!cp.enabled || fish.empty()) return false;
     V3 d2 = pb - pa;
     double seg = norm(d2);
     if (seg < 1e-6) return false;
-    const FishParams& fp = params.fish;
-    const double semi[3] = {cp.hull_scale * 0.5 * fp.length, cp.hull_scale * 0.5 * fp.body_depth, cp.hull_scale * 0.5 * fp.body_width};
     const V3 n2 = V3{-d2.y, d2.x, 0.0} / std::max(std::hypot(d2.x, d2.y), 1e-12);
-    const double far = 1.001 * std::max(std::max(semi[0], semi[1]), semi[2]);
     best.fish = -1;
     for (size_t i = 0; i < fish.size(); ++i) {
         const Fish& f = *fish[i];
+        const FishParams& fp = f.params->fish;
+        const double semi[3] = {cp.hull_scale * 0.5 * fp.length, cp.hull_scale * 0.5 * fp.body_depth, cp.hull_scale * 0.5 * fp.body_width};
+        const double far = 1.001 * std::max(std::max(semi[0], semi[1]), semi[2]);
         LineState& st = link(key, int(i));
         bool beside = t - st.released_at < cp.release_grace;
         V3 c3 = f.plane.point(f.body.pos), rel = c3 - pa;
@@ -564,6 +606,7 @@ void World::substep(double h) {
     // 4) 糸の張力
     SinkingLine::Ends ends = main_line.prepare(fl.point(main_attach_s), fl.point_velocity(main_attach_s), rod.tip(), rod.tip_velocity(), h);
     for (auto& e : fish_ext_) e.clear();
+    if (fish.size() > 1) fish_contact();
     for (bool& c : contact_used_) c = false;
     V3 f_lower, f_sinker, drag_a, drag_b, f_bait[2];
     const V3 bot_v = fl.point_velocity(0.0);
@@ -579,7 +622,7 @@ void World::substep(double h) {
         if (b.state == BaitState::Detached || tether.broken) continue;
         if (b.state == BaitState::InMouth) {
             Fish& f = *b.holder;
-            mouth[i] = mouth_.step(f, *f.mouth_state, tether, sinker.pos, sinker.vel, h);
+            mouth[i] = mouths_[size_t(index(&f))].step(f, *f.mouth_state, tether, sinker.pos, sinker.vel, h);
             in_mouth[i] = true;
             f_sinker += mouth[i].sinker_force;
             auto& ext = fish_ext_[size_t(index(&f))];
@@ -712,7 +755,7 @@ void World::substep(double h) {
                 f.held = &b;
                 double ts = p.fish.turn_spread;
                 f.yaw_target = f.plane.yaw + (ts > 0.0 ? yaw_rng_.uniform(-ts, ts) : 0.0);
-                f.mouth_state = mouth_.capture(&b, s.y * mouth_facing(f), f.rng);
+                f.mouth_state = mouths_[size_t(index(&f))].capture(&b, s.y * mouth_facing(f), f.rng);
                 f.mouth_state->side = s3;
                 f.mouth_state->depth = std::max(-s.x, 1e-4);
                 f.mouth_state->depth_rate = std::max(0.0, -dot(b.vel - vm, e1));
@@ -780,8 +823,8 @@ void World::substep(double h) {
         for (size_t k = 0; k < fish.size(); ++k) {
             Fish& f = *fish[k];
             V2 at = f.plane.unpoint(b.pos);
-            if (f.hooked || norm(b.pos - f.plane.point(at)) > 0.5 * p.fish.body_width || !f.body.contains(at)) continue;
-            if (norm(b.pos - f.mouth3()) < p.suction.gape_max) continue;
+            if (f.hooked || norm(b.pos - f.plane.point(at)) > 0.5 * f.params->fish.body_width || !f.body.contains(at)) continue;
+            if (norm(b.pos - f.mouth3()) < f.params->suction.gape_max) continue;
             double v_rel = norm(b.vel - f.plane.vec(f.body.point_velocity(at)));
             if (tn >= rupture_force(v_rel, p.tissue.f_rupture_0, p.tissue.f_rupture_inf, p.tissue.v_sat)) {
                 b.state = BaitState::Foul;

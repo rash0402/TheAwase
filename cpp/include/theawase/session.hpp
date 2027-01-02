@@ -74,11 +74,15 @@ class GameSession {
     double set_activity(double a);
     double set_intake_time(double s);
     double set_hold_time(double s);
+    double set_fish_count_max(double n) { return fish_count_max_ = clampd(std::nearbyint(n), 1.0, 5.0); }  // 次の投から効く
+    double fish_count_max() const { return fish_count_max_; }
     double activity() const { return activity_; }
     double intake_time() const { return intake_; }
     double hold_time() const { return hold_; }
 
     const World& world() const { return *world_; }
+    /// 口掛かりの結果が出た魚。なければ nullptr
+    const Fish* caught() const { return landed() ? &*world_->fish[size_t(caught_)] : nullptr; }
     const Snap& snap() const { return snap_; }
     Phase phase() const { return phase_; }
     const std::optional<RoundResult>& result() const { return result_; }
@@ -101,6 +105,9 @@ class GameSession {
         double t, a, y;
     };
     void new_round();
+    bool draw_fish(int64_t seed);
+    const Fish& nearest_fish() const;
+    std::string fish_text(int i) const;
     void advance(double frame_dt, Hand end);
     Snap take_snap() const;
     std::optional<RoundResult> result_without_awase();
@@ -114,6 +121,9 @@ class GameSession {
     int64_t seed_;
     int round_ = 0, attempts_ = 0, hits_ = 0;
     double activity_, intake_, hold_, intake_lo_, intake_hi_, hold_lo_, hold_hi_;
+    double fish_count_max_ = 1;
+    std::vector<double> lengths_;  // この投の魚の体長。空なら変えない設定
+    int caught_ = 0;
     FishMood mood_;
     std::unique_ptr<World> world_;
     AwaseDetector detector_;

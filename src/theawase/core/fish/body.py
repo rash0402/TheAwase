@@ -136,6 +136,7 @@ class Fish:
         self.last_command = None
         self.plane = FishPlane()  # 魚が動く鉛直面（竿の面を水平に χ 回した面, plane.py）
         self.yaw_target: float | None = None  # 咥えている間に向かう向き χ
+        self.bearing = 0.0  # 寄ってくる方位（エサから見た待機位置。0 が沖、+ が釣り人から見て右）[rad]
 
     @property
     def state_name(self) -> str:
