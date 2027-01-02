@@ -35,7 +35,7 @@ class InputConfig:
 # 正でなければならない項目と、0 を許す項目
 _POSITIVE = {"sensitivity", "phone_gain", "phone_port", "trigger_rise", "trigger_window", "eval_time", "angle_max_offset", "activity_step",
              "intake_time_min", "intake_time_max", "intake_time_step",
-             "hold_time_min", "hold_time_max", "hold_time_step"}
+             "hold_time_min", "hold_time_max", "hold_time_step", "fish_count_max"}
 _NON_NEGATIVE = {"rest_band", "phone_band", "phone_delay", "yaw_sensitivity", "yaw_band", "trigger_rate", "yaw_limit", "activity",
                  "sweep_rest_tolerance", "sweep_drop_tolerance"}
 

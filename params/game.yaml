@@ -43,6 +43,12 @@ session:
   hold_time_min: 0.25
   hold_time_max: 2.0
   hold_time_step: 0.25
+  # 1 投に寄る魚の数は 1〜fish_count_max 尾から同じ確率で選ぶ。計算は数にほぼ比例して重くなる。
+  # fish_size_varies を true にすると、魚ごとに大きさが変わる（分布は params/default.yaml の size、調査メモ §7.34）。
+  # ここは Mac 版の値。iPhone 完結アプリは 3 尾・true（tools/gen_cpp_params.py の IPHONE_SESSION）。
+  # Mac 版の画面の魚の絵の大きさは変わらない（結果の文と物理だけに効く）
+  fish_count_max: 1
+  fish_size_varies: false
   # 竿を左右に振れる角の上限（構えた向きからの差の絶対値）[rad]
   yaw_limit: 0.8
   # 左右の振りを合わせに数えるのは、竿が構えの高さ付近にあり（構えより sweep_rest_tolerance [rad] 以上下げていない）、

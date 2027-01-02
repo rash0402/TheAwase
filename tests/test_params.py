@@ -69,3 +69,14 @@ def test_impossible_values_are_rejected_with_name(tmp_path, text, name):
 def test_exponent_without_decimal_point_is_a_number(tmp_path):
     (tmp_path / "e.yaml").write_text("sim:\n  dt_phys: 1e-3\n", encoding="utf-8")
     assert load_params(tmp_path / "e.yaml").sim.dt_phys == pytest.approx(1e-3)
+
+
+def test_fish_size_scales_the_body_but_not_the_lip():
+    """体長を変えると寸法は 1 乗、体重は 3 乗で変わり、口唇の強さとエサを挟むすき間は変わらない。基準の体長なら元のまま。"""
+    p = CoreParams()
+    assert p.for_length(p.fish.length) is p
+    q = p.for_length(p.fish.length * 0.8)
+    assert q.fish.mass == pytest.approx(p.fish.mass * 0.512)
+    assert q.suction.gape_max == pytest.approx(p.suction.gape_max * 0.8)
+    assert p.suction.U_max * 0.8 < q.suction.U_max < p.suction.U_max
+    assert q.tissue == p.tissue and q.hold == p.hold

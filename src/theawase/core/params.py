@@ -76,8 +76,10 @@ class FishParams:
     home_spread: float = P(0.15, "m", status="placeholder")  # 2 尾目からの待機位置を散らす半径
     home_offset: tuple[float, float] = P((0.5, -0.15), "m", status="ext")  # 下バリのエサから見た待機位置
     # 魚の面の水平角 χ（竿の鉛直面からのずれ）の分布の半幅: χ ~ U[−yaw_spread, yaw_spread]（投ごとに 1 回）。
-    # π/2 で、左右どちら向きかと合わせて全方位から寄る（寄る方位に偏りがないという仮定）。0 で従来の 2D と同じ
+    # π/2 で、下の near_side_prob = 0.5 と合わせて全方位から寄る（寄る方位に偏りがないという仮定）。0 で竿の面の中だけ
     yaw_spread: float = P(1.5707963267948966, "rad", status="placeholder")
+    # 待機位置をエサより竿の側（−x）に置く確率。0 で必ず沖側（魚が毎回沖から寄る従来の偏り）、0.5 で偏りなし
+    near_side_prob: float = P(0.5, "-", status="placeholder")
     # 咥えた後に向きを変える量 Δχ ~ U[−turn_spread, turn_spread]（魚体の中心まわり）と、その速さの上限。
     # オモリの真下から離れた魚が向きを変えると、糸が口の横から来て口角に掛かりうる（Johannes 1981 の機序）。
     # 量と速さの実測はない。0 で向きを変えない
@@ -134,6 +136,25 @@ class HoldParams:
 class ExpelParams:
     U_exp: float = P(0.5, "m/s", status="placeholder")
     duration: float = P(0.05, "s", status="placeholder")
+
+
+@dataclass(frozen=True)
+class SizeParams:
+    """魚ごとの大きさ。World(lengths=...) で 1 尾ずつ体長を与えたときに使う（調査メモ §7.34）。
+
+    `fish`・`suction` などの値は体長 fish.length の魚のもの（基準）とし、ほかの体長へは for_length が相似で直す。
+    """
+
+    # 体長の分布: 対数正規を [length_min, length_max] に切る。中央値は例会の釣果（1 枚平均 0.27〜1.2 kg、多くは 0.4〜0.7 kg）を、
+    # 基準の体重（0.35 m で 0.8 kg）の体長の 3 乗で直した桁。1 つの釣り場の中でのばらつきの資料はなく、幅は仮置き
+    length_median: float = P(0.30, "m", status="empirical")
+    length_logsigma: float = P(0.15, "-", status="placeholder")
+    length_min: float = P(0.20, "m", status="placeholder")
+    length_max: float = P(0.45, "m", status="placeholder")
+    # 吸い込みの流速のピーク ∝ 体長^0.78 ± 0.18（ブルーギル。Holzman et al. 2008, J. Exp. Biol. 211:2658）
+    flow_exponent: float = P(0.78, "-", status="lit")
+    # 口の開きのピークまでの時間 ∝ 体長^0.31 ± 0.07（オオクチバス。Wainwright & Richard 1995 が引く Richard & Wainwright 1995）
+    gape_time_exponent: float = P(0.31, "-", status="lit")
 
 
 # ---------------------------------------------------------------------------
@@ -488,6 +509,8 @@ class ContactParams:
     release_grace: float = P(0.5, "s", status="ext")
     # 触れた点の外向きの法線が、竿の面の中で糸を押し出す向きにこの割合（余弦）も向いていなければ、横腹に触れたとみて体の脇を滑らせる
     side_normal_cos: float = P(0.2, "-", status="placeholder")
+    # 魚どうしの体の接触: 外形の重なり 1 m あたりに押し返す力。体の中心に働かせ、向きは変えない。0 ですり抜ける
+    fish_stiffness: float = P(30.0, "N/m", status="placeholder")
 
 
 @dataclass(frozen=True)
@@ -517,6 +540,7 @@ class ThroatParams:
 class CoreParams:
     env: EnvParams = field(default_factory=EnvParams)
     fish: FishParams = field(default_factory=FishParams)
+    size: SizeParams = field(default_factory=SizeParams)
     suction: SuctionParams = field(default_factory=SuctionParams)
     hold: HoldParams = field(default_factory=HoldParams)
     expel: ExpelParams = field(default_factory=ExpelParams)
@@ -544,6 +568,32 @@ class CoreParams:
     def override(self, data: Mapping[str, Any]) -> "CoreParams":
         """現在値に data を重ねた新しいインスタンス（入れ子の部分上書き）。"""
         return _build(type(self), data, path="", base=self)
+
+    def for_length(self, length: float) -> "CoreParams":
+        """体長 length の魚 1 尾ぶんの値。寸法は相似（体長の 1 乗）、面積と推力は 2 乗、体重・呼吸の量は 3 乗に比例させる。
+
+        口の開き・口腔の長さが体長にほぼ比例することは Holzman et al. 2008（ブルーギル）。ほかは相似の仮定［モデル］。
+        口唇の組織の強さ、品定めなどの行動、吸い込みと保持の長さ（画面で変えられる値）は体長によらない。
+        咥えている間の口のすき間 hold.gape_hold も変えない。同じ大きさのエサを唇で挟む間隔で、魚でなくエサで決まるとみる［モデル］。
+        """
+        f, s = self.fish, self.suction
+        if length == f.length:
+            return self
+        k = length / f.length
+        k2, k3 = k * k, k * k * k
+        rep = dataclasses.replace
+        return rep(
+            self,
+            fish=rep(f, length=length, mass=f.mass * k3, frontal_area=f.frontal_area * k2, thrust_max=f.thrust_max * k2,
+                     yaw_inertia=f.yaw_inertia * k2 * k3, yaw_damping=f.yaw_damping * k2 * k3, torque_max=f.torque_max * k3,
+                     body_depth=f.body_depth * k, body_width=f.body_width * k, mouth_offset=f.mouth_offset * k),
+            suction=rep(s, gape_rest=s.gape_rest * k, gape_max=s.gape_max * k, cavity_length=s.cavity_length * k,
+                        cavity_radius=s.cavity_radius * k, protrusion_max=s.protrusion_max * k,
+                        mouth_width=None if s.mouth_width is None else s.mouth_width * k,
+                        U_max=s.U_max * k**self.size.flow_exponent, t_peak_gape=s.t_peak_gape * k**self.size.gape_time_exponent),
+            throat=rep(self.throat, slit_height=self.throat.slit_height * k, slit_width=self.throat.slit_width * k),
+            wake=rep(self.wake, vent_volume=self.wake.vent_volume * k3),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -622,6 +672,7 @@ _POSITIVE = frozenset(
     f"{group}.{name}" for group, names in {
         "env": "rho_w nu_w g",
         "fish": "length mass frontal_area yaw_inertia body_depth body_width mouth_offset count",
+        "size": "length_median length_min length_max",
         "suction": "gape_rest gape_max t_peak_gape flow_peak_ratio duration cavity_length cavity_radius close_time mouth_width",
         "hold": "gape_hold T_hold_median",
         "expel": "duration",

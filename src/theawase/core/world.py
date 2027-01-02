@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Sequence
 
 import numpy as np
 
@@ -158,6 +158,18 @@ def _mu(a: float, b: float) -> float:
     return a * b / (a + b)
 
 
+def _between_segments(r: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, float]:
+    """中心の差が r（= c_a − c_b）の 2 線分 c_a + s·a, c_b + t·b（s, t ∈ [−1, 1]）の最短の向き（b → a の単位ベクトル）と距離。"""
+    aa, bb, ab, ar, br = float(a @ a), float(b @ b), float(a @ b), float(a @ r), float(b @ r)
+    den = aa * bb - ab * ab
+    s = min(max((ab * br - bb * ar) / den, -1.0), 1.0) if den > 1e-9 * aa * bb else 0.0
+    t = min(max((ab * s + br) / bb, -1.0), 1.0)
+    s = min(max((ab * t - ar) / aa, -1.0), 1.0)
+    d = r + s * a - t * b
+    dist = math.sqrt(float(d @ d))
+    return (d / dist, dist) if dist > 1e-9 else (np.array([0.0, 1.0, 0.0]), 0.0)
+
+
 class World:
     def __init__(
         self,
@@ -168,8 +180,13 @@ class World:
         brain_factory: Callable[[Fish, np.random.Generator], object] | None = None,
         mouth_factory: Callable[[CoreParams], MouthModel] | None = None,
         mood: FishMood | None = None,
+        lengths: Sequence[float] | None = None,
     ):
-        """start: "hanging"（ハリスが張って静止）/ "cast"（エサがオモリ脇にあり、なじみが進む）"""
+        """start: "hanging"（ハリスが張って静止）/ "cast"（エサがオモリ脇にあり、なじみが進む）
+
+        lengths: 魚 1 尾ずつの体長 [m]。与えるとその数だけ、大きさの違う魚を出す（params.for_length）。
+        None なら fish.count 尾を、すべて体長 fish.length で出す。
+        """
         self.params = p = params or CoreParams()
         env = p.env
         self.t = 0.0
@@ -248,7 +265,7 @@ class World:
                 b.pos = self.sinker.pos + np.array([0.004 if b.name == "upper" else -0.004, 0.0, 0.0])
 
         # --- 魚 ---
-        self.wake = WakeField(p.wake, p.fish, env.rho_w)
+        self.wake = WakeField(p.wake, env.rho_w)
         self.mouth_model: MouthModel = mouth_factory(p) if mouth_factory else GeometricPunctureMouth(p)
         self.fish: list[Fish] = []
         self._fish_attach: dict[str, np.ndarray] = {}
@@ -265,14 +282,18 @@ class World:
         if with_fish:
             lower = self.baits[1]
             home_rng = np.random.default_rng([p.sim.seed, 0x40AE])
-            for i in range(p.fish.count):
+            side_rng = np.random.default_rng([p.sim.seed, 0x51DE])  # 竿の側・沖の側のどちらから寄るか（別の乱数列）
+            sizes = [p.fish.length] * p.fish.count if lengths is None else [float(x) for x in lengths]
+            for i, length in enumerate(sizes):
                 child = np.random.default_rng(self.rng.integers(2**63))
-                fish = Fish(f"fish{i}", p)
+                fish = Fish(f"fish{i}", p.for_length(length))
                 fish.brain = brain_factory(fish, child) if brain_factory else HeraBrain(
                     p.behavior, p.hold, child, water_temp=p.env.water_temp, caution_extra=self.mood_in.caution_extra)
                 fish.rng = child
-                fish.home = lower.pos[:2] + np.array(p.fish.home_offset) + np.array([0.0, -0.05 * i + self.mood_in.rise])
-                if i > 0 and p.fish.home_spread > 0.0:  # 2 尾目からは待機位置を散らす（寄りの密度の軸, fish.count）
+                side = -1.0 if side_rng.random() < p.fish.near_side_prob else 1.0
+                fish.home = lower.pos[:2] + np.array(p.fish.home_offset) * np.array([side, 1.0]) + np.array([0.0, -0.05 * i + self.mood_in.rise])
+                # 待機位置を散らす。大きさを揃えるときの 1 尾目だけは散らさない（従来の乱数列と位置を変えない）
+                if (i > 0 or lengths is not None) and p.fish.home_spread > 0.0:
                     ang, rad = home_rng.uniform(0.0, 2.0 * math.pi), p.fish.home_spread * math.sqrt(home_rng.uniform())
                     fish.home = fish.home + rad * np.array([math.cos(ang), math.sin(ang)])
                 fish.body.pos = fish.home.copy()
@@ -284,6 +305,37 @@ class World:
                 yaw = float(self._yaw_rng.uniform(-spread, spread)) if spread > 0.0 else 0.0
                 fish.plane = FishPlane(yaw, float(lower.pos[0]))
                 self.fish.append(fish)
+                d3 = fish.plane.point(fish.home) - lower.pos
+                fish.bearing = math.atan2(float(d3[2]), float(d3[0]))
+        self._mouths = {f.name: self.mouth_model if f.params is p else (mouth_factory or GeometricPunctureMouth)(f.params)
+                        for f in self.fish}
+
+    def _fish_contact(self, fish_ext: dict[str, list]) -> None:
+        """魚どうしの体の接触。体を「体軸の線分＋太さ（横は体幅、上下は体高の半分）」とみなし、重なった分だけ押し返す［モデル］。"""
+        k = self.params.contact.fish_stiffness
+        if k <= 0.0:
+            return
+        rods = []
+        for f in self.fish:
+            fp = f.params.fish
+            rods.append((f.plane.point(f.body.pos), 0.5 * (fp.length - fp.body_width) * f.plane.vec(f.body.axis()), fp))
+        for i, (ci, ai, fi) in enumerate(rods):
+            for j in range(i + 1, len(rods)):
+                cj, aj, fj = rods[j]
+                r = ci - cj
+                if math.sqrt(float(r @ r)) > 0.5 * (fi.length + fj.length + fi.body_depth + fj.body_depth):
+                    continue
+                n, dist = _between_segments(r, ai, aj)
+                nv2 = float(n[1]) ** 2
+                nh2 = max(1.0 - nv2, 0.0)
+                reach = 0.5 * (math.sqrt(fi.body_width**2 * nh2 + fi.body_depth**2 * nv2)
+                               + math.sqrt(fj.body_width**2 * nh2 + fj.body_depth**2 * nv2))
+                if dist >= reach:
+                    continue
+                push = k * (reach - dist) * n
+                a, b = self.fish[i], self.fish[j]
+                fish_ext[a.name].append((a.body.pos.copy(), a.plane.to_plane(push)))
+                fish_ext[b.name].append((b.body.pos.copy(), b.plane.to_plane(-push)))
 
     # ------------------------------------------------------------------
     # 入力
@@ -598,17 +650,16 @@ class World:
         seg = math.sqrt(float(d2 @ d2))
         if seg < 1e-6:
             return None
-        fp = self.params.fish
-        semi = cp.hull_scale * np.array([0.5 * fp.length, 0.5 * fp.body_depth, 0.5 * fp.body_width])
         n2 = np.array([-d2[1], d2[0], 0.0]) / max(math.hypot(d2[0], d2[1]), 1e-12)  # 区間に垂直な鉛直面内の向き
         pax, pay, paz = pa.tolist()
         dx_, dy_, dz_ = d2.tolist()
-        r_far2 = (1.001 * float(semi.max())) ** 2
         best = None
         grace = self.params.contact.release_grace
         for f in self.fish:
             beside = key is not None and self.t - self._released_at.get((key, f.name), -1e9) < grace
-            b, pl = f.body, f.plane
+            b, pl, fp = f.body, f.plane, f.params.fish
+            semi = cp.hull_scale * np.array([0.5 * fp.length, 0.5 * fp.body_depth, 0.5 * fp.body_width])
+            r_far2 = (1.001 * float(semi.max())) ** 2
             c3 = pl.point(b.pos)
             cx, cy, cz = float(c3[0]) - pax, float(c3[1]) - pay, float(c3[2]) - paz
             s_c = min(max((cx * dx_ + cy * dy_ + cz * dz_) / (seg * seg), 0.0), 1.0)
@@ -855,6 +906,8 @@ class World:
         bot_p, bot_v = fl.bottom_point(), fl.point_velocity(0.0)
         f_main, f_rod = self.main_line.prepare(top_p, top_v, rod_tip, rod_tip_v, h)
         fish_ext: dict[str, list] = {f.name: [] for f in self.fish}
+        if len(self.fish) > 1:
+            self._fish_contact(fish_ext)
         self._contact_used: set[str] = set()
         f_lower, f_lower_b = self._tether_force(self.lower_line, "_float_sinker", bot_p, bot_v, self.sinker.pos,
                                                 self.sinker.vel, fish_ext)
@@ -870,7 +923,7 @@ class World:
                 continue
             if b.state is BaitState.IN_MOUTH:
                 f = b.holder
-                res = self.mouth_model.step(f, f.mouth_state, tether, self.sinker.pos, self.sinker.vel, h)
+                res = self._mouths[f.name].step(f, f.mouth_state, tether, self.sinker.pos, self.sinker.vel, h)
                 mouth_results[b.name] = res
                 f_sinker = f_sinker + res.sinker_force
                 fish_ext[f.name].extend(res.fish_forces)
@@ -1001,7 +1054,7 @@ class World:
                     # 咥えた後に向きを変える量（魚体の中心まわり）。オモリの真下から離れていれば糸が口の横から来る
                     ts = p.fish.turn_spread
                     f.yaw_target = f.plane.yaw + (float(self._yaw_rng.uniform(-ts, ts)) if ts > 0.0 else 0.0)
-                    f.mouth_state = self.mouth_model.capture(b, s2 * mouth_facing(f), f.rng if hasattr(f, "rng") else self.rng)
+                    f.mouth_state = self._mouths[f.name].capture(b, s2 * mouth_facing(f), f.rng if hasattr(f, "rng") else self.rng)
                     f.mouth_state.side = s3
                     # 糸の経路長が取り込みの瞬間に跳ばないよう、エサ中心は実際の位置（口裂面のすぐ内側）から始める
                     f.mouth_state.depth = max(-s1, 1e-4)
@@ -1068,9 +1121,9 @@ class World:
             for f in self.fish:
                 bp2 = f.plane.unpoint(b.pos)
                 off = float(np.linalg.norm(b.pos - f.plane.point(bp2)))  # 魚の面からの距離
-                if f.hooked or off > 0.5 * p.fish.body_width or not f.body.contains(bp2):
+                if f.hooked or off > 0.5 * f.params.fish.body_width or not f.body.contains(bp2):
                     continue
-                if np.linalg.norm(b.pos - self.mouth3(f)) < p.suction.gape_max:
+                if np.linalg.norm(b.pos - self.mouth3(f)) < f.params.suction.gape_max:
                     continue
                 v_rel = float(np.linalg.norm(b.vel - f.plane.vec(f.body.point_velocity(bp2))))
                 if t_h >= rupture_force(v_rel, p.tissue.f_rupture_0, p.tissue.f_rupture_inf, p.tissue.v_sat):

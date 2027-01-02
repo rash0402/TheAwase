@@ -77,23 +77,22 @@ class FishWakeState:
 
 
 class WakeField:
-    def __init__(self, wp, fish_params, rho: float):
+    def __init__(self, wp, rho: float):
         self.p = wp
-        self.fp = fish_params
         self.rho = rho
         self.rings: list[VortexRing] = []
         self._state: dict[str, FishWakeState] = {}
         self._arrays = None  # (centers, impulses, radii) のキャッシュ
 
     # ------------------------------------------------------------------
-    def tail_beat_frequency(self, speed: float) -> float:
+    def tail_beat_frequency(self, speed: float, length: float) -> float:
         p = self.p
-        amp = p.tail_amplitude_ratio * self.fp.length
+        amp = p.tail_amplitude_ratio * length
         f = p.strouhal * speed / max(amp, 1e-6)
         return min(max(f, p.min_beat_frequency), p.max_beat_frequency)
 
-    def ring_radius(self) -> float:
-        return self.p.ring_radius_ratio * self.fp.body_depth
+    def ring_radius(self, body_depth: float) -> float:
+        return self.p.ring_radius_ratio * body_depth
 
     def accumulate(self, fish, thrust: np.ndarray, h: float) -> None:
         """魚の推力 thrust（魚の面の 2D, [N]）を 1 刻みぶん積み、尾の半周期に達したら渦輪を放出する。"""
@@ -102,8 +101,9 @@ class WakeField:
         st = self._state.setdefault(fish.name, FishWakeState())
         st.j -= thrust * h
         st.t += h
+        fp = fish.params.fish
         speed = math.hypot(*fish.body.vel)
-        if st.t < 0.5 / self.tail_beat_frequency(speed):
+        if st.t < 0.5 / self.tail_beat_frequency(speed, fp.length):
             return
         j = st.j
         st.j, st.t = np.zeros(2), 0.0
@@ -111,8 +111,8 @@ class WakeField:
         if mag < self.p.min_impulse:
             return
         b = fish.body
-        tail = b.pos - 0.5 * self.fp.length * b.axis()
-        ring = VortexRing(fish.plane.point(tail), fish.plane.vec(j), self.ring_radius(), mag)
+        tail = b.pos - 0.5 * fp.length * b.axis()
+        ring = VortexRing(fish.plane.point(tail), fish.plane.vec(j), self.ring_radius(fp.body_depth), mag)
         self.rings.append(ring)
         if len(self.rings) > self.p.max_rings:
             self.rings = self.rings[-self.p.max_rings:]
@@ -158,11 +158,12 @@ class WakeField:
 
     def respiration_velocity3(self, points3: np.ndarray, fish, t: float) -> np.ndarray:
         q = self.respiration_rate(t + fish_phase(fish.name) / max(self.p.vent_frequency, 1e-9))
+        q *= fish.params.wake.vent_volume / max(self.p.vent_volume, 1e-12)  # 体重に比例（体長 fish.length の魚が 1）
         if q == 0.0 or fish.suction.flow_speed() != 0.0:
             return np.zeros((len(points3), 3))
         b = fish.body
         mouth3 = fish.plane.point(b.mouth())
-        gill3 = fish.plane.point(b.mouth() - self.p.gill_offset_ratio * self.fp.length * b.axis())
+        gill3 = fish.plane.point(b.mouth() - self.p.gill_offset_ratio * fish.params.fish.length * b.axis())
         r_min = self.p.vent_core
         return point_source_velocity(points3, mouth3, -q, r_min) + point_source_velocity(points3, gill3, q, r_min)
 

@@ -31,9 +31,18 @@ fish:
   home_spread: {value: 0.15, unit: m, status: placeholder}
   home_offset: {value: [0.5, -0.15], unit: m, status: ext}
   yaw_spread: {value: 1.5707963267948966, unit: rad, status: placeholder}
+  near_side_prob: {value: 0.5, unit: '-', status: placeholder}
   turn_spread: {value: 0.7853981633974483, unit: rad, status: placeholder}
   turn_rate: {value: 1.0, unit: rad/s, status: placeholder}
   track_gain: {value: 4.0, unit: 1/s, status: placeholder}
+
+size:
+  length_median: {value: 0.3, unit: m, status: empirical}
+  length_logsigma: {value: 0.15, unit: '-', status: placeholder}
+  length_min: {value: 0.2, unit: m, status: placeholder}
+  length_max: {value: 0.45, unit: m, status: placeholder}
+  flow_exponent: {value: 0.78, unit: '-', status: lit}
+  gape_time_exponent: {value: 0.31, unit: '-', status: lit}
 
 suction:
   gape_rest: {value: 0.005, unit: m, status: derived}
@@ -282,6 +291,7 @@ contact:
   front_alarm_prob: {value: 0.5, unit: '-', status: placeholder}
   release_grace: {value: 0.5, unit: s, status: ext}
   side_normal_cos: {value: 0.2, unit: '-', status: placeholder}
+  fish_stiffness: {value: 30.0, unit: N/m, status: placeholder}
 
 throat:
   enabled: {value: true, unit: '-', status: ext}

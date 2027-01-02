@@ -87,6 +87,7 @@ def test_swift_side_reads_the_same_layout():
     num = lambda name: int(re.search(rf"static let {name}(?:: UInt8)? = (\d+)", src)[1])
     assert (num("version"), num("headSize"), num("frameSize"), num("baitSize"), num("fishSize")) == (
         R.VERSION, R.HEAD.size, R.FRAME.size, R.BAIT.size, R.FISH.size)
+    assert num("sized") == R.VERSION_SIZED
     assert float(re.search(r"static let unit = (\S+)", src)[1]) == R.UNIT
     assert [int(v) for v in re.findall(r"case \w+ = (\d+)", src)] == list(R.BAIT_STATES.values())
     from theawase.core.tackle import BaitState
